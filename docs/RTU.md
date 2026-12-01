@@ -1,6 +1,7 @@
-# Modbus RTU Installation (recommended)
+# Modbus RTU Installation
 
-This is the recommended way to connect a Huawei SUN2000 to a Victron GX device: an
+One of the two ways to connect a Huawei SUN2000 to a Victron GX device (the other is
+Modbus TCP via the SDongle, see the [README](../README.md)): an
 RS485-USB adapter at the inverter's COM port, read by Victron's own `dbus-modbus-client`
 with the `huawei.py` plugin from this repo.
 

@@ -6,9 +6,8 @@ Helios Huawei SUN2000 TCP Daemon
 Publishes Huawei SUN2000 inverter data to Victron D-Bus via Modbus TCP
 (through the Huawei SDongle), independent of dbus-modbus-client.
 
-Modbus RTU (huawei.py plugin) is the recommended integration since v2.1.0 -
-this daemon is the alternative for installations without an RS485
-connection to the inverter.
+Alternative to the Modbus RTU plugin (huawei.py) for installations that
+use the SDongle instead of an RS485 connection - both work equally well.
 
 SDongle behaviour (measured on SDongle-A, SUN2000-8KTL-M1):
   - The dongle needs ~1s after a TCP connect before it answers requests.
@@ -55,7 +54,7 @@ MODBUS_UNIT      = 1
 POLL_INTERVAL    = 3         # seconds between poll cycles
 CONNECT_TIMEOUT  = 3         # seconds per request
 CONNECT_SETTLE   = 1.0       # seconds the SDongle needs after connect before answering
-MAX_FAILED_POLLS = 5         # consecutive failed cycles before values are cleared
+WARN_AFTER_POLLS = 5         # consecutive failed cycles before a warning is logged
 
 DEVICE_INSTANCE  = 20
 
@@ -67,15 +66,6 @@ log = logging.getLogger(__name__)
 BLOCK_PV    = (32016, 2)     # PV1 voltage, PV1 current
 BLOCK_AC    = (32064, 27)    # input power ... fault code (32064-32090)
 BLOCK_YIELD = (32106, 10)    # accumulated yield ... daily yield (32106-32115)
-
-DATA_PATHS = [
-    '/StatusCode', '/ErrorCode',
-    '/Ac/Power', '/Ac/L1/Power', '/Ac/L2/Power', '/Ac/L3/Power',
-    '/Ac/Energy/Forward', '/Yield/Power', '/Ac/Frequency', '/Efficiency', '/Temperature',
-    '/Ac/L1/Voltage', '/Ac/L2/Voltage', '/Ac/L3/Voltage',
-    '/Ac/L1/Current', '/Ac/L2/Current', '/Ac/L3/Current',
-    '/Dc/0/Power', '/Dc/0/Voltage', '/Dc/0/Current',
-]
 
 
 def setup_logging():
@@ -276,9 +266,11 @@ class HuaweiTcpDaemon:
             else:
                 self.failed_polls += 1
                 self._disconnect()   # fresh connection (incl. settle time) next cycle
-                if self.failed_polls == MAX_FAILED_POLLS:
-                    log.warning(f"No data for {MAX_FAILED_POLLS} cycles - marking disconnected")
-                    GLib.idle_add(self._apply, dict({p: None for p in DATA_PATHS}, **{'/Connected': 0}))
+                # Last values stay on D-Bus: during a short dongle hiccup they are
+                # closer to reality than 0 or "no value"
+                if self.failed_polls == WARN_AFTER_POLLS:
+                    log.warning(f"No data for {WARN_AFTER_POLLS} cycles - keeping last values, "
+                                f"reconnecting every {POLL_INTERVAL}s")
 
             remaining = POLL_INTERVAL - (time.time() - start)
             # Sleep in small steps so shutdown is responsive

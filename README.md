@@ -8,10 +8,11 @@
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://buymeacoffee.com/olli_foxtech)
 
 Integration for connecting Huawei SUN2000 series inverters to Victron Energy GX devices
-(Cerbo GX, Venus GX, etc.) — via **Modbus RTU (RS485)** directly at the inverter's COM port
-(recommended), or via **Modbus TCP** through the Huawei SDongle.
+(Cerbo GX, Venus GX, etc.) — via **Modbus RTU (RS485)** directly at the inverter's COM port,
+or via **Modbus TCP** through the Huawei SDongle. Both work reliably — pick whichever fits
+your installation.
 
-## ✅ RTU is the recommended path again (v2.1.0)
+## 🔀 RTU or TCP — both work
 
 In v2.0.0 this project switched to Modbus TCP because RS485 communication with the Huawei
 looked unreliable: inconsistent responses, hangs, and errors on the shared bus that also
@@ -25,13 +26,15 @@ responses and the disturbances on a shared bus. The correct port for an external
 Modbus master like the Cerbo GX is **RS485_1: Pin 1 = A, Pin 3 = B, Pin 13 = GND**.
 
 With the corrected wiring RTU is confirmed working (SUN2000-8KTL-M1, Cerbo GX,
-Venus OS v3.85, 9600 8N1, address 1), so it's the recommended setup again:
+Venus OS v3.85, 9600 8N1, address 1). TCP had its own problem — too short a wait after
+connecting to the SDongle made it slow (fixed in v2.2.0, see below). Both are now
+equally good options:
 
-| | **RTU (recommended)** | **TCP (alternative)** |
+| | **RTU (RS485)** | **TCP (SDongle)** |
 |---|---|---|
 | Connection | RS485-USB adapter at the COM port | SDongle (WLAN/LAN) |
 | Software | `huawei.py` plugin for Victron's `dbus-modbus-client` | standalone daemon `helios-huawei-tcp.py` |
-| Depends on | cable only | dongle IP, WLAN, Modbus TCP enabled in the dongle |
+| Depends on | RS485 cable to the inverter | dongle IP, WLAN/LAN, Modbus TCP enabled in the dongle |
 | Installer | `install-rtu.sh` | `install.sh` |
 
 Both register the same D-Bus service (`com.victronenergy.pvinverter.huawei_sun2000`), so
@@ -54,7 +57,7 @@ only one of them may be installed. Each installer removes the other one automati
 - **RTU**: FTDI FT232R RS485-USB adapter, 9600 8N1, address 1
 - **TCP**: Huawei SDongle-A (WLAN), fixed IP via DHCP reservation
 
-## 🔌 Option A: Modbus RTU (recommended)
+## 🔌 Option A: Modbus RTU (RS485)
 
 ### Wiring (COM port, RS485_1)
 ```
@@ -174,7 +177,7 @@ MODBUS_UNIT      = 1
 POLL_INTERVAL    = 3                 # seconds between poll cycles
 CONNECT_TIMEOUT  = 3                 # seconds per request
 CONNECT_SETTLE   = 1.0               # SDongle needs ~1s after connect before answering
-MAX_FAILED_POLLS = 5                 # failed cycles before values are cleared
+WARN_AFTER_POLLS = 5                 # failed cycles before a warning is logged
 DEVICE_INSTANCE  = 20
 ```
 
@@ -235,8 +238,9 @@ tail -f /var/log/helios-huawei-tcp/current | tai64nlocal
 More in [docs/RTU.md](docs/RTU.md).
 
 ### TCP: values update slowly (versions ≤ 2.0.1)
-Update to v2.2.0 or later — see "How the TCP daemon works" above. After 5 failed cycles
-the values are cleared and `/Connected` is set to 0, so stale values are never shown.
+Update to v2.2.0 or later — see "How the TCP daemon works" above. If the dongle stops
+answering, the last values stay on D-Bus (closer to reality than 0 during a short hiccup)
+and the daemon reconnects every cycle; after 5 failed cycles a warning is logged.
 
 ### TCP: no registers responding at all
 ```bash
