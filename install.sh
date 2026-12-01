@@ -8,7 +8,7 @@
 #
 # Usage (run directly on Cerbo GX):
 #   wget -O /tmp/install.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install.sh
-#   bash /tmp/install.sh <dongle-ip>
+#   bash /tmp/install.sh <dongle-ip> [--feed-in-limit]
 #
 # Example:
 #   bash /tmp/install.sh 172.20.0.186
@@ -35,6 +35,17 @@ print_error()   { echo -e "${RED}✗${NC} $1"; }
 print_header()  { echo ""; echo "========================================="; echo "$1"; echo "========================================="; echo ""; }
 
 [ "$EUID" -ne 0 ] && { print_error "Please run as root (ssh root@<cerbo-ip>)"; exit 1; }
+
+# Optional: --feed-in-limit enables feed-in limiting for Victron ESS/DESS (off by default)
+FEED_IN_LIMIT=0
+ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --feed-in-limit) FEED_IN_LIMIT=1 ;;
+        *) ARGS+=("$arg") ;;
+    esac
+done
+set -- "${ARGS[@]}"
 
 print_header "☀️  Helios-Victron TCP Installation"
 
@@ -114,6 +125,13 @@ cp "$DAEMON_PY" "$DATA_DIR/helios-huawei-tcp.py"
 sed -i "s/^DONGLE_IP        = '.*'/DONGLE_IP        = '$DONGLE_IP'/" \
     "$DATA_DIR/helios-huawei-tcp.py"
 chmod 755 "$DATA_DIR/helios-huawei-tcp.py"
+TARGET="$DATA_DIR/helios-huawei-tcp.py"
+if [ "$FEED_IN_LIMIT" = 1 ]; then
+    sed -i 's/^POWER_LIMIT_ENABLED = False/POWER_LIMIT_ENABLED = True /' "$TARGET"
+    print_warning "Feed-in limiting ENABLED - Victron ESS/DESS may throttle the inverter"
+else
+    print_info "Feed-in limiting disabled (enable with --feed-in-limit)"
+fi
 print_success "Installed to $DATA_DIR/ (dongle IP: $DONGLE_IP)"
 
 # ---------------------------------------------------------------------------

@@ -102,7 +102,8 @@ import device
 import probe
 from register import *
 
-POWER_LIMIT_ENABLED = True   # offer feed-in limiting to Victron ESS/DESS
+POWER_LIMIT_ENABLED = False  # feed-in limiting for Victron ESS/DESS - off by default,
+                             # enable with the installer option --feed-in-limit
 LIMIT_DEADBAND_W    = 100    # only write when the limit changes by at least this much
 LIMIT_TIMEOUT_S     = 300    # no new limit from hub4control for this long -> 100 %
 REG_PMAX            = 30075  # U32, W - maximum active power

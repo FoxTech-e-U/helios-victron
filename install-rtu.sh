@@ -8,7 +8,7 @@
 #
 # Usage (run directly on Cerbo GX):
 #   wget -O /tmp/install-rtu.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install-rtu.sh
-#   bash /tmp/install-rtu.sh [ttyUSBX]
+#   bash /tmp/install-rtu.sh [ttyUSBX] [--feed-in-limit]
 #
 # Or if you have the repo cloned locally:
 #   ./install-rtu.sh [ttyUSBX]
@@ -35,6 +35,17 @@ print_error()   { echo -e "${RED}✗${NC} $1"; }
 print_header()  { echo ""; echo "========================================="; echo "$1"; echo "========================================="; echo ""; }
 
 [ "$EUID" -ne 0 ] && { print_error "Please run as root (ssh root@<cerbo-ip>)"; exit 1; }
+
+# Optional: --feed-in-limit enables feed-in limiting for Victron ESS/DESS (off by default)
+FEED_IN_LIMIT=0
+ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --feed-in-limit) FEED_IN_LIMIT=1 ;;
+        *) ARGS+=("$arg") ;;
+    esac
+done
+set -- "${ARGS[@]}"
 
 print_header "☀️  Helios-Victron Installation"
 
@@ -107,6 +118,13 @@ print_header "Step 3: Install Plugin"
 
 mkdir -p "$DATA_DIR"
 cp "$HUAWEI_PY" "$DATA_DIR/huawei.py"
+TARGET="$DATA_DIR/huawei.py"
+if [ "$FEED_IN_LIMIT" = 1 ]; then
+    sed -i 's/^POWER_LIMIT_ENABLED = False/POWER_LIMIT_ENABLED = True /' "$TARGET"
+    print_warning "Feed-in limiting ENABLED - Victron ESS/DESS may throttle the inverter"
+else
+    print_info "Feed-in limiting disabled (enable with --feed-in-limit)"
+fi
 chmod 644 "$DATA_DIR/huawei.py"
 print_success "huawei.py installed to $DATA_DIR/"
 
@@ -181,9 +199,19 @@ print_header "Step 5: Configure Modbus"
 
 dbus -y com.victronenergy.settings \
     /Settings/ModbusClient/${DEVICE}/AutoScan SetValue 1 >/dev/null 2>&1
+
+# Add the inverter as a known device instead of relying on auto-scan alone -
+# serial-starter cycles the port through several services and baud rates, so
+# a scan can take minutes. Other devices on the list (e.g. a wallbox) are kept.
+ENTRY="rtu:${DEVICE}:9600:1"
+CURRENT=$(dbus -y com.victronenergy.settings /Settings/ModbusClient/${DEVICE}/Devices GetValue 2>/dev/null | tr -d "'" || true)
+case ",$CURRENT," in
+    *",$ENTRY,"*) NEW_DEVICES="$CURRENT" ;;
+    *)            NEW_DEVICES="${CURRENT:+$CURRENT,}$ENTRY" ;;
+esac
 dbus -y com.victronenergy.settings \
-    /Settings/ModbusClient/${DEVICE}/Devices SetValue "" >/dev/null 2>&1
-print_success "Auto-scan enabled on $DEVICE"
+    /Settings/ModbusClient/${DEVICE}/Devices SetValue "$NEW_DEVICES" >/dev/null 2>&1
+print_success "Modbus devices on $DEVICE: $NEW_DEVICES (auto-scan enabled)"
 
 # ---------------------------------------------------------------------------
 # Step 6: Restart services
@@ -223,6 +251,7 @@ if [ "$DETECTED" -eq 1 ] || dbus -y 2>/dev/null | grep -q "huawei_sun2000"; then
     YIELD=$(dbus -y com.victronenergy.pvinverter.huawei_sun2000 /Yield/Power GetValue 2>/dev/null || echo "N/A")
     echo "  Lifetime:    $YIELD kWh"
     STATUS=$(dbus -y com.victronenergy.pvinverter.huawei_sun2000 /StatusCode GetValue 2>/dev/null || echo "N/A")
+    STATUS=${STATUS%.0}
     printf "  Status:      %s" "$STATUS"
     case "$STATUS" in
         512)   echo " (On-grid running)" ;;
@@ -253,7 +282,7 @@ echo "  Import:     patched into dbus-modbus-client.py"
 echo "  Persistent: $RC_LOCAL (auto-restore after firmware updates)"
 echo ""
 echo "To update to latest version:"
-echo "  wget -O /tmp/install-rtu.sh $REPO_URL/install-rtu.sh && bash /tmp/install-rtu.sh $DEVICE"
+echo "  wget -O /tmp/install-rtu.sh $REPO_URL/install-rtu.sh && bash /tmp/install-rtu.sh $DEVICE$([ "$FEED_IN_LIMIT" = 1 ] && echo " --feed-in-limit")"
 echo ""
 echo "⚠ SDongle and RS485 cannot be used simultaneously."
 echo "⚠ After Huawei firmware update: power-cycle the inverter."

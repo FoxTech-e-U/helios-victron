@@ -74,7 +74,8 @@ CONNECT_SETTLE   = 1.0       # seconds the SDongle needs after connect before an
 WARN_AFTER_POLLS = 5         # consecutive failed cycles before a warning is logged
 STALE_AFTER_S    = 900       # no data for this long -> values invalid ("--"), /Connected = 0
 
-POWER_LIMIT_ENABLED = True   # offer feed-in limiting to Victron ESS/DESS
+POWER_LIMIT_ENABLED = False  # feed-in limiting for Victron ESS/DESS - off by default,
+                             # enable with the installer option --feed-in-limit
 LIMIT_DEADBAND_W    = 100    # only write when the limit changes by at least this much
 LIMIT_TIMEOUT_S     = 300    # no new limit from hub4control for this long -> no limit
 

@@ -90,11 +90,11 @@ or via D-Bus:
 dbus -y com.victronenergy.settings /Settings/Devices/huawei_sun2000/Position SetValue 1
 ```
 
-### Feed-in limiting (ESS / DESS)
-The plugin offers the inverter to Victron ESS as a limitable PV inverter (register `40125`,
-experimental). Set the limit under ESS → *Grid feed-in* → *Limit system feed-in*. The log
-shows `Feed-in limiting available (Pmax … W)` when the probe write succeeded. Details in the
-[README](../README.md#️-feed-in-limiting-ess--dess--experimental).
+### Feed-in limiting (ESS / DESS) — optional, off by default
+The plugin can offer the inverter to Victron ESS as a limitable PV inverter (register
+`40125`, tested via RTU). It is **off by default**; enable it with
+`bash /tmp/install-rtu.sh ttyUSB0 --feed-in-limit`. The log then shows
+`Feed-in limiting available (Pmax … W)`. Details in the main [README](../README.md).
 
 ## Register Mapping
 

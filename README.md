@@ -182,48 +182,69 @@ DONGLE_PORT      = 502
 MODBUS_UNIT      = 1
 POLL_INTERVAL    = 3                 # seconds between poll cycles
 STALE_AFTER_S    = 900               # no data -> values invalid, /Connected = 0
-POWER_LIMIT_ENABLED = True           # offer feed-in limiting to ESS/DESS
+POWER_LIMIT_ENABLED = False          # feed-in limiting, set via install.sh --feed-in-limit
 CONNECT_TIMEOUT  = 3                 # seconds per request
 CONNECT_SETTLE   = 1.0               # SDongle needs ~1s after connect before answering
 WARN_AFTER_POLLS = 5                 # failed cycles before a warning is logged
 DEVICE_INSTANCE  = 20
 ```
 
-## 🎚️ Feed-in limiting (ESS / DESS) — experimental
+## 🎚️ Feed-in limiting (ESS / DESS) — optional, off by default
 
-Both the RTU plugin and the TCP daemon offer the inverter to Victron's ESS as a limitable PV
-inverter: they expose `/Ac/MaxPower` (Pmax, register `30075`) and a writable
-`/Ac/PowerLimit`. Victron's `hub4control` continuously writes the allowed PV power there,
-and the integration passes it on to register **`40125`** (active power percentage derating,
-0.1 % of Pmax).
+| | Status |
+|---|---|
+| **RTU** | ✅ works — limit written, read back and reset; tested on a SUN2000-8KTL-M1 |
+| **TCP (SDongle-A)** | ❌ not possible — the dongle rejects the write (see below) |
 
-**Set the limit in Victron**, not in this integration: Remote Console → Settings → ESS →
-*Grid feed-in* → *Limit system feed-in* → *Maximum feed-in* (W). DESS sets it automatically.
+When enabled, the integration offers the inverter to Victron's ESS as a **limitable PV
+inverter**: it exposes `/Ac/MaxPower` (Pmax, register `30075`) and a writable
+`/Ac/PowerLimit`. Victron's `hub4control` writes the allowed PV power there whenever the
+configured feed-in limit would be exceeded, and the integration passes it on to register
+**`40125`** (active power percentage derating, 0.1 % of Pmax). The inverter then produces
+less — the surplus is **not generated**.
 
-**Why `40125`:** tested on a SUN2000-8KTL-M1 —
+**It is off by default.** Leave it off unless you need a feed-in limit: with it on, a feed-in
+limit in ESS or a DESS schedule (e.g. no feed-in at negative prices) throttles the inverter.
+
+**Enable** with the installer option (survives updates as long as you pass it again):
+```bash
+bash /tmp/install-rtu.sh ttyUSB0 --feed-in-limit       # RTU
+bash /tmp/install.sh <dongle-ip> --feed-in-limit       # TCP (currently no effect, see below)
+```
+**Disable** by re-running the installer without `--feed-in-limit`.
+
+Then set the limit in Victron: Remote Console → Settings → ESS → *Grid feed-in* →
+*Limit system feed-in* → *Maximum feed-in* (W). DESS sets it automatically.
+
+**What happens without limiting:** the inverter on the Multiplus AC output always runs at
+full power. Whatever the house and the battery don't take flows back through the Multiplus
+into the grid — Victron can't throttle it, so a feed-in limit set in ESS cannot be held.
+Nothing is "burnt off".
+
+**Register test results** (SUN2000-8KTL-M1, firmware V100R001):
 
 | Register | Meaning | Write via RTU | Write via SDongle-A (Unrestricted) |
 |---|---|---|---|
-| `40125` | active power derating, 0.1 % | ✅ | ❌ `IllegalFunction` |
+| `40125` | active power derating, 0.1 % | ✅ | ❌ `IllegalFunction` (FC06 and FC16) |
 | `40126` | active power derating, W | ❌ `IllegalFunction` | ❌ |
 | `47418` | Huawei export limit, % | ✅ | ✅ |
 
-`47415`–`47418` are Huawei's own export limitation, which regulates against a **Huawei power
-meter** — in a Victron system the grid is measured by Victron, so they're not used.
+- `47415`–`47418` are Huawei's own export limitation, which regulates against a **Huawei
+  power meter** — in a Victron system the grid is measured by Victron, so they're not used.
+- **TCP:** the SDongle-A rejects writes to `40125` even with Modbus TCP set to "Enable
+  (Unrestricted)"; it doesn't support Huawei's installer login (function code `0x41`) either,
+  and unit ID 100 (the dongle itself) has no derating register. Not yet cross-checked on the
+  *same* inverter via RTU, so an inverter-side cause can't be fully ruled out. The daemon
+  probes on every connect and enables limiting automatically if a write is ever accepted.
 
 **Safety**
-- Limiting is only offered after a **probe write** to `40125` succeeds. Otherwise both paths
+- Limiting is only offered after a **probe write** to `40125` succeeds. Otherwise the paths
   stay empty (TCP) or absent (RTU) and the log says `Feed-in limiting unavailable`, so ESS
   never relies on a limit that can't be applied.
 - Writes only when the limit changes by ≥ 100 W
 - Falls back to 100 % when ESS stops updating the limit for 5 min, on start-up, and (TCP)
-  when the daemon stops
-
-**TCP:** the SDongle-A tested here rejects writes to `40125` with `IllegalFunction` even with
-Modbus TCP set to "Enable (Unrestricted)", and it doesn't support Huawei's installer login
-(function code `0x41`) either. The daemon detects this and doesn't offer limiting — **use RTU
-for feed-in limiting.** Other dongle models or firmware versions may behave differently; the
-probe write on connect enables limiting automatically if the dongle accepts it.
+  when the daemon stops. RTU: if `dbus-modbus-client` itself stops, the inverter keeps the
+  last limit until the plugin starts again.
 
 **Not yet verified:** the actual power reduction with a live ESS limit and real feed-in, how
 often `hub4control` refreshes the limit (the 5-min fallback assumes it does so regularly),
@@ -249,7 +270,7 @@ Service: `com.victronenergy.pvinverter.huawei_sun2000`
 | `/ErrorCode` | - | Fault code (0 = no fault) |
 | `/Temperature` | °C | Internal temperature |
 | `/Efficiency` | % | Inverter efficiency |
-| `/Ac/MaxPower` | W | Pmax — only when feed-in limiting is available |
+| `/Ac/MaxPower` | W | Pmax — only with feed-in limiting enabled and available |
 | `/Ac/PowerLimit` | W | Feed-in limit (writable, set by ESS/DESS) |
 
 ### StatusCode values

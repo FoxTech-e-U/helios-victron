@@ -5,16 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.3.0] - 2026-12-01
 
 ### Added
-- **Feed-in limiting (experimental), RTU plugin and TCP daemon:** exposes `/Ac/MaxPower`
-  and a writable `/Ac/PowerLimit` to Victron ESS/DESS and writes the limit to register
-  `40125` (0.1 % of Pmax). `40126` (W) is read-only on the SUN2000-8KTL-M1; `47415`–`47418`
-  need a Huawei power meter. Only offered after a probe write succeeds - the SDongle-A tested rejects
-  writes to `40125` even in "Unrestricted" mode, so on TCP limiting stays unavailable there. Deadband 100 W, falls back to 100 % after 5 min without
-  updates, on start-up and (TCP) on shutdown.
-- TCP daemon: after 15 min without data, live values become invalid and `/Connected` = 0
+- **Optional feed-in limiting for Victron ESS/DESS, off by default** — enable with the
+  installer option `--feed-in-limit`. Exposes `/Ac/MaxPower` and a writable `/Ac/PowerLimit`
+  and writes the limit to register `40125` (0.1 % of Pmax).
+  - **RTU: works** (write, read-back, D-Bus path, 100 W deadband and 5-min fallback tested on
+    a SUN2000-8KTL-M1)
+  - **TCP: not possible with the SDongle-A** — it rejects writes to `40125` with
+    `IllegalFunction` even in "Unrestricted" mode and doesn't support Huawei's login (FC 0x41)
+  - `40126` (W) is read-only on the SUN2000-8KTL-M1; `47415`–`47418` need a Huawei power meter
+  - Only offered after a successful probe write; falls back to 100 % after 5 min without
+    updates, on start-up and (TCP) on shutdown
+- TCP daemon: after 15 min without data, live values become invalid (`--`) and `/Connected` = 0
+
+### Fixed
+- `install-rtu.sh` cleared the Modbus device list and relied on auto-scan alone, which can
+  take minutes; it now adds `rtu:<tty>:9600:1` to the list and keeps other devices
+- `install-rtu.sh`: status shown as `40960.0` without its description
 
 ### Changed
 - TCP daemon: "connect failed" is logged once per outage instead of every cycle
