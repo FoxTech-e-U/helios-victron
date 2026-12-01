@@ -82,11 +82,31 @@ D-Bus Paths:
 /Ac/L1-L3/Voltage        - Line voltage C-A (V)
 /Temperature             - Internal temperature (°C)
 /Efficiency              - Inverter efficiency (%)
+/Ac/MaxPower             - Maximum active power Pmax (W, register 30075)
+/Ac/PowerLimit           - Feed-in limit from Victron ESS/DESS (W, writable)
+
+Feed-in limiting (ESS / DESS):
+  Victron's hub4control limits PV inverters that expose /Ac/MaxPower and a
+  writable /Ac/PowerLimit. The limit is written to register 40125 (active
+  power percentage derating, 0.1 % of Pmax). The fixed-watt register 40126
+  is read-only on the SUN2000-8KTL-M1. Limiting is only offered when a probe
+  write to 40125 succeeds. Writes are skipped for changes below
+  LIMIT_DEADBAND_W, and the limit falls back to 100 % when hub4control
+  stops updating it for LIMIT_TIMEOUT_S. On (re)init the limit is reset to
+  100 % as well, so a stale limit from an earlier run never survives.
 """
+
+import time
 
 import device
 import probe
 from register import *
+
+POWER_LIMIT_ENABLED = True   # offer feed-in limiting to Victron ESS/DESS
+LIMIT_DEADBAND_W    = 100    # only write when the limit changes by at least this much
+LIMIT_TIMEOUT_S     = 300    # no new limit from hub4control for this long -> 100 %
+REG_PMAX            = 30075  # U32, W - maximum active power
+REG_LIMIT           = 40125  # I16, 0.1 % of Pmax - active power percentage derating (RW)
 
 
 class Huawei_PV_Inverter(device.EnergyMeter):
@@ -166,6 +186,64 @@ class Huawei_PV_Inverter(device.EnergyMeter):
             # PV1 current: I16, A, gain 100 → raw/100=A
             Reg_s16(32017, '/Dc/0/Current', 100, '%.2f A'),
         ]
+
+    # -------------------------------------------------------------------------
+    # Feed-in limiting
+    # -------------------------------------------------------------------------
+    def device_init(self):
+        super().device_init()
+        self.pmax = None
+        self.limit_reg = None
+        self.limit_requested_at = None
+
+        if not POWER_LIMIT_ENABLED:
+            return
+        try:
+            self.pmax = self.read_register(Reg_u32b(REG_PMAX))
+            current = self.read_modbus(REG_LIMIT, 1)
+            # Probe: write the current value back unchanged
+            probe_ok = not current.isError() and not self.modbus.write_register(
+                REG_LIMIT, current.registers[0], unit=self.unit).isError()
+        except Exception as e:
+            self.log.warning('Feed-in limiting unavailable: %s', e)
+            return
+        if not self.pmax or not probe_ok:
+            self.log.warning('Feed-in limiting unavailable: inverter rejects writes to %d', REG_LIMIT)
+            return
+
+        self.limit_reg = Reg_s16(REG_LIMIT, '/Ac/PowerLimit', 1000 / self.pmax, '%.0f W',
+                                 write=self.write_power_limit)
+        self.data_regs.append(self.limit_reg)
+
+    def device_init_late(self):
+        super().device_init_late()
+        if self.limit_reg is not None:
+            self.dbus.add_path('/Ac/MaxPower', self.pmax)
+            self.set_limit(self.pmax)   # start without a limit
+            self.log.info('Feed-in limiting available (Pmax %d W)', self.pmax)
+
+    def write_power_limit(self, watts):
+        """Called by dbus-modbus-client when hub4control writes /Ac/PowerLimit."""
+        watts = max(0, min(self.pmax, watts))
+        self.limit_requested_at = time.time()
+        current = self.limit_reg.value
+        if current is not None and abs(watts - current) < LIMIT_DEADBAND_W \
+                and not (watts == self.pmax and current != self.pmax):
+            return True
+        self.set_limit(watts)
+        return True
+
+    def set_limit(self, watts):
+        # Own rounding: Reg.encode() truncates, 8800 W would become 99.9 %
+        self.write_modbus(REG_LIMIT, [int(round(watts * 1000 / self.pmax))])
+
+    def device_update(self):
+        super().device_update()
+        if self.limit_requested_at is not None and \
+                time.time() - self.limit_requested_at > LIMIT_TIMEOUT_S:
+            self.log.warning('No limit update from ESS for %ds - removing limit', LIMIT_TIMEOUT_S)
+            self.limit_requested_at = None
+            self.set_limit(self.pmax)
 
     def get_ident(self):
         return 'huawei_sun2000'

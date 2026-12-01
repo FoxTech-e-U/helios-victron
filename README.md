@@ -145,23 +145,6 @@ bash /tmp/install.sh <dongle-ip>
   (`svc -d /service/helios-huawei-tcp`) before testing the dongle with another tool
 - Model and serial number are read from the inverter; position is fixed to AC output (1)
 
-### Feed-in limiting (ESS / DESS) — experimental, TCP only
-The daemon offers the inverter as a limitable PV inverter to Victron's ESS: it exposes
-`/Ac/MaxPower` and a writable `/Ac/PowerLimit`, and passes the limit on to register
-`40126` (active power fixed value derating, W).
-
-- **Set the limit in Victron:** Remote Console → Settings → ESS → *Grid feed-in* →
-  *Limit system feed-in* → *Maximum feed-in* (W). DESS sets it automatically.
-- **Requires write access:** set Modbus TCP to **"Enable (Unrestricted)"** in the SDongle
-  settings (SUN2000/FusionSolar app, installer login). With "Enable (Restricted)" every
-  write is rejected — the daemon detects this with a probe write on connect, logs
-  `Feed-in limiting unavailable`, and leaves both paths empty so ESS never relies on them.
-- Writes only when the limit changes by ≥ 100 W, at most once per poll cycle
-- Falls back to no limit (Pmax) when ESS stops updating the limit for 5 min and when the
-  daemon stops
-- Not yet verified with a live ESS limit and real feed-in, nor with several PV inverters.
-  RTU support follows once TCP is confirmed working.
-
 ### Connection loss
 - Short outages: the last values stay on D-Bus, the daemon reconnects every cycle
 - After **15 minutes** without data: live values become invalid (shown as `--`),
@@ -206,6 +189,43 @@ WARN_AFTER_POLLS = 5                 # failed cycles before a warning is logged
 DEVICE_INSTANCE  = 20
 ```
 
+## 🎚️ Feed-in limiting (ESS / DESS) — experimental
+
+Both the RTU plugin and the TCP daemon offer the inverter to Victron's ESS as a limitable PV
+inverter: they expose `/Ac/MaxPower` (Pmax, register `30075`) and a writable
+`/Ac/PowerLimit`. Victron's `hub4control` continuously writes the allowed PV power there,
+and the integration passes it on to register **`40125`** (active power percentage derating,
+0.1 % of Pmax).
+
+**Set the limit in Victron**, not in this integration: Remote Console → Settings → ESS →
+*Grid feed-in* → *Limit system feed-in* → *Maximum feed-in* (W). DESS sets it automatically.
+
+**Why `40125`:** tested on a SUN2000-8KTL-M1 —
+
+| Register | Meaning | Write via RTU | Write via SDongle (Restricted) |
+|---|---|---|---|
+| `40125` | active power derating, 0.1 % | ✅ | ❌ `IllegalFunction` |
+| `40126` | active power derating, W | ❌ `IllegalFunction` | ❌ |
+| `47418` | Huawei export limit, % | ✅ | ✅ |
+
+`47415`–`47418` are Huawei's own export limitation, which regulates against a **Huawei power
+meter** — in a Victron system the grid is measured by Victron, so they're not used.
+
+**Safety**
+- Limiting is only offered after a **probe write** to `40125` succeeds. Otherwise both paths
+  stay empty (TCP) or absent (RTU) and the log says `Feed-in limiting unavailable`, so ESS
+  never relies on a limit that can't be applied.
+- Writes only when the limit changes by ≥ 100 W
+- Falls back to 100 % when ESS stops updating the limit for 5 min, on start-up, and (TCP)
+  when the daemon stops
+
+**TCP:** requires Modbus TCP set to **"Enable (Unrestricted)"** in the SDongle settings
+(SUN2000/FusionSolar app, installer login) — "Restricted" rejects writes to `40125`.
+
+**Not yet verified:** the actual power reduction with a live ESS limit and real feed-in, how
+often `hub4control` refreshes the limit (the 5-min fallback assumes it does so regularly),
+and systems with several PV inverters (inverters without a limit keep running at full power).
+
 ## 📊 Available D-Bus Data Points
 
 Service: `com.victronenergy.pvinverter.huawei_sun2000`
@@ -226,6 +246,8 @@ Service: `com.victronenergy.pvinverter.huawei_sun2000`
 | `/ErrorCode` | - | Fault code (0 = no fault) |
 | `/Temperature` | °C | Internal temperature |
 | `/Efficiency` | % | Inverter efficiency |
+| `/Ac/MaxPower` | W | Pmax — only when feed-in limiting is available |
+| `/Ac/PowerLimit` | W | Feed-in limit (writable, set by ESS/DESS) |
 
 ### StatusCode values
 | Value | Hex | Description |

@@ -26,7 +26,9 @@ SDongle behaviour (measured on SDongle-A, SUN2000-8KTL-M1):
 Feed-in limiting (ESS / DESS):
   Victron's hub4control limits PV inverters that expose /Ac/MaxPower and a
   writable /Ac/PowerLimit. The daemon passes that limit on to the inverter
-  (register 40126, active power fixed value derating, W). Both paths stay
+  (register 40125, active power percentage derating, 0.1 % of Pmax - the
+  fixed-watt register 40126 is read-only on the SUN2000-8KTL-M1, and the
+  SDongle in "Restricted" mode rejects writes to 40125). Both paths stay
   invalid - so hub4control never relies on them - until a probe write
   confirms that the inverter accepts writes. Writes happen at most once per
   poll cycle and only when the limit differs by >= LIMIT_DEADBAND_W from
@@ -85,7 +87,7 @@ BLOCK_PV    = (32016, 2)     # PV1 voltage, PV1 current
 BLOCK_AC    = (32064, 27)    # input power ... fault code (32064-32090)
 BLOCK_YIELD = (32106, 10)    # accumulated yield ... daily yield (32106-32115)
 REG_PMAX    = 30075          # U32, W - maximum active power
-REG_LIMIT_W = 40126          # U32, W - active power fixed value derating (RW)
+REG_LIMIT   = 40125          # I16, 0.1 % of Pmax - active power percentage derating (RW)
 
 # Values that go invalid when the inverter has been unreachable for STALE_AFTER_S
 # (energy counters are kept - they don't go stale)
@@ -232,24 +234,29 @@ class HuaweiTcpDaemon:
             GLib.idle_add(self._apply, info)
         return client
 
+    def _read_limit(self):
+        """Current limit in W, or None."""
+        regs = self._read(REG_LIMIT, 1)
+        return None if regs is None else round(i16(regs[0]) * self.pmax / 1000)
+
     def _write_limit(self, watts):
-        """Write the active power limit (W). Returns True on success."""
-        watts = int(max(0, min(self.pmax, watts)))
+        """Write the active power limit (W, converted to 0.1 % of Pmax). Returns True on success."""
+        permille = int(round(max(0, min(self.pmax, watts)) * 1000 / self.pmax))
         try:
-            r = self.client.write_registers(REG_LIMIT_W, [watts >> 16, watts & 0xFFFF], unit=MODBUS_UNIT)
+            r = self.client.write_register(REG_LIMIT, permille, unit=MODBUS_UNIT)
         except Exception as e:
-            log.debug(f"write limit {watts}: {e}")
+            log.debug(f"write limit {permille}/1000: {e}")
             return False
         if r.isError():
-            log.debug(f"write limit {watts}: {r}")
+            log.debug(f"write limit {permille}/1000: {r}")
             return False
         return True
 
     def _probe_limit(self):
         """Write the current limit back unchanged to find out whether the
         dongle/inverter accepts writes, and expose limiting only if so."""
-        current = self._read(REG_LIMIT_W, 2)
-        supported = current is not None and self._write_limit(u32(current, 0))
+        current = self._read_limit()
+        supported = current is not None and self._write_limit(current)
         if supported != self.limit_supported or not supported:
             if supported:
                 log.info(f"Feed-in limiting available (Pmax {self.pmax} W)")
@@ -273,10 +280,9 @@ class HuaweiTcpDaemon:
                 GLib.idle_add(self._apply, {'/Ac/PowerLimit': self.pmax})
             else:
                 target = max(0, min(self.pmax, self.limit_requested))
-        current = self._read(REG_LIMIT_W, 2)
+        current = self._read_limit()
         if current is None:
             return
-        current = u32(current, 0)
         if abs(current - target) >= LIMIT_DEADBAND_W or (target == self.pmax and current != self.pmax):
             if self._write_limit(target):
                 log.info(f"Power limit {current} W -> {int(target)} W")

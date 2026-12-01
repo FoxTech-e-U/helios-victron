@@ -8,10 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Feed-in limiting for the TCP daemon (experimental):** exposes `/Ac/MaxPower` and a
-  writable `/Ac/PowerLimit` to Victron ESS/DESS and writes the limit to register `40126`.
-  Only offered after a probe write succeeds (SDongle Modbus TCP must be "Unrestricted").
-  Deadband 100 W, falls back to no limit after 5 min without updates and on shutdown.
+- **Feed-in limiting (experimental), RTU plugin and TCP daemon:** exposes `/Ac/MaxPower`
+  and a writable `/Ac/PowerLimit` to Victron ESS/DESS and writes the limit to register
+  `40125` (0.1 % of Pmax). `40126` (W) is read-only on the SUN2000-8KTL-M1; `47415`–`47418`
+  need a Huawei power meter. Only offered after a probe write succeeds (TCP: SDongle Modbus
+  TCP must be "Unrestricted"). Deadband 100 W, falls back to 100 % after 5 min without
+  updates, on start-up and (TCP) on shutdown.
 - TCP daemon: after 15 min without data, live values become invalid and `/Connected` = 0
 
 ### Changed
