@@ -145,6 +145,29 @@ bash /tmp/install.sh <dongle-ip>
   (`svc -d /service/helios-huawei-tcp`) before testing the dongle with another tool
 - Model and serial number are read from the inverter; position is fixed to AC output (1)
 
+### Feed-in limiting (ESS / DESS) — experimental, TCP only
+The daemon offers the inverter as a limitable PV inverter to Victron's ESS: it exposes
+`/Ac/MaxPower` and a writable `/Ac/PowerLimit`, and passes the limit on to register
+`40126` (active power fixed value derating, W).
+
+- **Set the limit in Victron:** Remote Console → Settings → ESS → *Grid feed-in* →
+  *Limit system feed-in* → *Maximum feed-in* (W). DESS sets it automatically.
+- **Requires write access:** set Modbus TCP to **"Enable (Unrestricted)"** in the SDongle
+  settings (SUN2000/FusionSolar app, installer login). With "Enable (Restricted)" every
+  write is rejected — the daemon detects this with a probe write on connect, logs
+  `Feed-in limiting unavailable`, and leaves both paths empty so ESS never relies on them.
+- Writes only when the limit changes by ≥ 100 W, at most once per poll cycle
+- Falls back to no limit (Pmax) when ESS stops updating the limit for 5 min and when the
+  daemon stops
+- Not yet verified with a live ESS limit and real feed-in, nor with several PV inverters.
+  RTU support follows once TCP is confirmed working.
+
+### Connection loss
+- Short outages: the last values stay on D-Bus, the daemon reconnects every cycle
+- After **15 minutes** without data: live values become invalid (shown as `--`),
+  `/Connected` = 0, so it's obvious there is no communication. Energy counters are kept.
+  Everything comes back automatically once the dongle answers again.
+
 ### Manual installation
 ```bash
 mkdir -p /data/helios-victron
@@ -175,6 +198,8 @@ DONGLE_IP        = '172.20.0.186'   # your SDongle's fixed IP
 DONGLE_PORT      = 502
 MODBUS_UNIT      = 1
 POLL_INTERVAL    = 3                 # seconds between poll cycles
+STALE_AFTER_S    = 900               # no data -> values invalid, /Connected = 0
+POWER_LIMIT_ENABLED = True           # offer feed-in limiting to ESS/DESS
 CONNECT_TIMEOUT  = 3                 # seconds per request
 CONNECT_SETTLE   = 1.0               # SDongle needs ~1s after connect before answering
 WARN_AFTER_POLLS = 5                 # failed cycles before a warning is logged
@@ -238,9 +263,7 @@ tail -f /var/log/helios-huawei-tcp/current | tai64nlocal
 More in [docs/RTU.md](docs/RTU.md).
 
 ### TCP: values update slowly (versions ≤ 2.0.1)
-Update to v2.2.0 or later — see "How the TCP daemon works" above. If the dongle stops
-answering, the last values stay on D-Bus (closer to reality than 0 during a short hiccup)
-and the daemon reconnects every cycle; after 5 failed cycles a warning is logged.
+Update to v2.2.0 or later — see "How the TCP daemon works" above.
 
 ### TCP: no registers responding at all
 ```bash

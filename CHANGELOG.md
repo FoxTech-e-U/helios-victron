@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Feed-in limiting for the TCP daemon (experimental):** exposes `/Ac/MaxPower` and a
+  writable `/Ac/PowerLimit` to Victron ESS/DESS and writes the limit to register `40126`.
+  Only offered after a probe write succeeds (SDongle Modbus TCP must be "Unrestricted").
+  Deadband 100 W, falls back to no limit after 5 min without updates and on shutdown.
+- TCP daemon: after 15 min without data, live values become invalid and `/Connected` = 0
+
+### Changed
+- TCP daemon: "connect failed" is logged once per outage instead of every cycle
+
 ## [2.2.0] - 2026-12-01
 
 ### Fixed

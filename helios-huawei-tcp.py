@@ -19,6 +19,19 @@ SDongle behaviour (measured on SDongle-A, SUN2000-8KTL-M1):
     contiguous register blocks per cycle (~0.2s total).
   - Only one Modbus TCP client at a time is accepted - stop this daemon
     before testing the dongle with another tool.
+  - Writes are only accepted with Modbus TCP set to "Enable (Unrestricted)"
+    in the dongle settings; "Enable (Restricted)" answers every write with
+    IllegalFunction.
+
+Feed-in limiting (ESS / DESS):
+  Victron's hub4control limits PV inverters that expose /Ac/MaxPower and a
+  writable /Ac/PowerLimit. The daemon passes that limit on to the inverter
+  (register 40126, active power fixed value derating, W). Both paths stay
+  invalid - so hub4control never relies on them - until a probe write
+  confirms that the inverter accepts writes. Writes happen at most once per
+  poll cycle and only when the limit differs by >= LIMIT_DEADBAND_W from
+  what the inverter reports. The limit falls back to Pmax (no limit) when
+  hub4control stops updating it for LIMIT_TIMEOUT_S and on daemon shutdown.
 
 This daemon registers its own D-Bus service (com.victronenergy.pvinverter.
 huawei_sun2000) using Victron's VeDbusService, replacing the RTU-based
@@ -55,6 +68,11 @@ POLL_INTERVAL    = 3         # seconds between poll cycles
 CONNECT_TIMEOUT  = 3         # seconds per request
 CONNECT_SETTLE   = 1.0       # seconds the SDongle needs after connect before answering
 WARN_AFTER_POLLS = 5         # consecutive failed cycles before a warning is logged
+STALE_AFTER_S    = 900       # no data for this long -> values invalid ("--"), /Connected = 0
+
+POWER_LIMIT_ENABLED = True   # offer feed-in limiting to Victron ESS/DESS
+LIMIT_DEADBAND_W    = 100    # only write when the limit changes by at least this much
+LIMIT_TIMEOUT_S     = 300    # no new limit from hub4control for this long -> no limit
 
 DEVICE_INSTANCE  = 20
 
@@ -66,6 +84,20 @@ log = logging.getLogger(__name__)
 BLOCK_PV    = (32016, 2)     # PV1 voltage, PV1 current
 BLOCK_AC    = (32064, 27)    # input power ... fault code (32064-32090)
 BLOCK_YIELD = (32106, 10)    # accumulated yield ... daily yield (32106-32115)
+REG_PMAX    = 30075          # U32, W - maximum active power
+REG_LIMIT_W = 40126          # U32, W - active power fixed value derating (RW)
+
+# Values that go invalid when the inverter has been unreachable for STALE_AFTER_S
+# (energy counters are kept - they don't go stale)
+LIVE_PATHS = [
+    '/StatusCode', '/ErrorCode',
+    '/Ac/Power', '/Ac/L1/Power', '/Ac/L2/Power', '/Ac/L3/Power',
+    '/Ac/Frequency', '/Efficiency', '/Temperature',
+    '/Ac/L1/Voltage', '/Ac/L2/Voltage', '/Ac/L3/Voltage',
+    '/Ac/L1/Current', '/Ac/L2/Current', '/Ac/L3/Current',
+    '/Dc/0/Power', '/Dc/0/Voltage', '/Dc/0/Current',
+    '/Ac/MaxPower', '/Ac/PowerLimit',
+]
 
 
 def setup_logging():
@@ -100,6 +132,12 @@ class HuaweiTcpDaemon:
         self.running = True
         self.client = None
         self.failed_polls = 0
+        self.last_data = time.time()
+        self.stale = False
+        self.pmax = None                 # W, read from the inverter
+        self.limit_supported = False     # probe write succeeded
+        self.limit_requested = None      # W from hub4control, None = no limit
+        self.limit_requested_at = 0
         signal.signal(signal.SIGTERM, self._shutdown)
         signal.signal(signal.SIGINT, self._shutdown)
 
@@ -111,11 +149,17 @@ class HuaweiTcpDaemon:
         self.running = False
         self.mainloop.quit()
 
+    def _on_power_limit(self, path, value):
+        """hub4control writes the allowed PV power here (GLib main loop)."""
+        self.limit_requested = None if value is None else float(value)
+        self.limit_requested_at = time.time()
+        return True
+
     def _create_service(self):
         svc = VeDbusService('com.victronenergy.pvinverter.huawei_sun2000', register=False)
 
         svc.add_path('/Mgmt/ProcessName', __file__)
-        svc.add_path('/Mgmt/ProcessVersion', '2.2.0-tcp')
+        svc.add_path('/Mgmt/ProcessVersion', '2.3.0-tcp')
         svc.add_path('/Mgmt/Connection', f'Modbus TCP {DONGLE_IP}:{DONGLE_PORT}')
         svc.add_path('/DeviceInstance', DEVICE_INSTANCE)
         svc.add_path('/ProductId', 0xB042)
@@ -150,6 +194,11 @@ class HuaweiTcpDaemon:
         svc.add_path('/Dc/0/Voltage', None)
         svc.add_path('/Dc/0/Current', None)
 
+        # Feed-in limiting - invalid until a probe write succeeds
+        svc.add_path('/Ac/MaxPower', None, gettextcallback=lambda p, v: f"{v:.0f} W" if v is not None else None)
+        svc.add_path('/Ac/PowerLimit', None, writeable=True, onchangecallback=self._on_power_limit,
+                     gettextcallback=lambda p, v: f"{v:.0f} W" if v is not None else None)
+
         svc.register()
         log.info("D-Bus service registered: com.victronenergy.pvinverter.huawei_sun2000")
         return svc
@@ -160,7 +209,8 @@ class HuaweiTcpDaemon:
     def _connect(self):
         client = ModbusTcpClient(DONGLE_IP, port=DONGLE_PORT, timeout=CONNECT_TIMEOUT)
         if not client.connect():
-            log.warning(f"Connect to {DONGLE_IP}:{DONGLE_PORT} failed")
+            if self.failed_polls == 0:   # the poll loop warns again after WARN_AFTER_POLLS
+                log.warning(f"Connect to {DONGLE_IP}:{DONGLE_PORT} failed")
             return None
         time.sleep(CONNECT_SETTLE)
         self.client = client
@@ -173,9 +223,65 @@ class HuaweiTcpDaemon:
         serial = self._read(30015, 10)
         if serial:
             info['/Serial'] = text(serial)
+        pmax = self._read(REG_PMAX, 2)
+        if pmax:
+            self.pmax = u32(pmax, 0)
+        if POWER_LIMIT_ENABLED and self.pmax:
+            self._probe_limit()
         if info:
             GLib.idle_add(self._apply, info)
         return client
+
+    def _write_limit(self, watts):
+        """Write the active power limit (W). Returns True on success."""
+        watts = int(max(0, min(self.pmax, watts)))
+        try:
+            r = self.client.write_registers(REG_LIMIT_W, [watts >> 16, watts & 0xFFFF], unit=MODBUS_UNIT)
+        except Exception as e:
+            log.debug(f"write limit {watts}: {e}")
+            return False
+        if r.isError():
+            log.debug(f"write limit {watts}: {r}")
+            return False
+        return True
+
+    def _probe_limit(self):
+        """Write the current limit back unchanged to find out whether the
+        dongle/inverter accepts writes, and expose limiting only if so."""
+        current = self._read(REG_LIMIT_W, 2)
+        supported = current is not None and self._write_limit(u32(current, 0))
+        if supported != self.limit_supported or not supported:
+            if supported:
+                log.info(f"Feed-in limiting available (Pmax {self.pmax} W)")
+            else:
+                log.warning("Feed-in limiting unavailable: inverter rejects writes - set Modbus TCP "
+                            "to 'Enable (Unrestricted)' in the SDongle settings")
+        self.limit_supported = supported
+        if supported:
+            GLib.idle_add(self._apply, {'/Ac/MaxPower': self.pmax, '/Ac/PowerLimit': self.pmax})
+            self.limit_requested = None
+
+    def _update_limit(self):
+        """Bring the inverter's limit in line with what hub4control requested."""
+        if not self.limit_supported:
+            return
+        target = self.pmax
+        if self.limit_requested is not None:
+            if time.time() - self.limit_requested_at > LIMIT_TIMEOUT_S:
+                log.warning(f"No limit update from ESS for {LIMIT_TIMEOUT_S}s - removing limit")
+                self.limit_requested = None
+                GLib.idle_add(self._apply, {'/Ac/PowerLimit': self.pmax})
+            else:
+                target = max(0, min(self.pmax, self.limit_requested))
+        current = self._read(REG_LIMIT_W, 2)
+        if current is None:
+            return
+        current = u32(current, 0)
+        if abs(current - target) >= LIMIT_DEADBAND_W or (target == self.pmax and current != self.pmax):
+            if self._write_limit(target):
+                log.info(f"Power limit {current} W -> {int(target)} W")
+            else:
+                log.warning(f"Writing power limit {int(target)} W failed")
 
     def _disconnect(self):
         if self.client is not None:
@@ -253,6 +359,8 @@ class HuaweiTcpDaemon:
                 if self.client is None:
                     self._connect()
                 values = self.poll_once() if self.client is not None else None
+                if values is not None:
+                    self._update_limit()
             except Exception as e:
                 log.error(f"Poll cycle error: {e}", exc_info=True)
                 values = None
@@ -261,6 +369,12 @@ class HuaweiTcpDaemon:
                 if self.failed_polls:
                     log.info(f"Inverter responding again after {self.failed_polls} failed cycle(s)")
                 self.failed_polls = 0
+                self.last_data = time.time()
+                if self.stale:
+                    self.stale = False
+                    if self.limit_supported:
+                        values.update({'/Ac/MaxPower': self.pmax,
+                                       '/Ac/PowerLimit': self.limit_requested or self.pmax})
                 values['/Connected'] = 1
                 GLib.idle_add(self._apply, values)
             else:
@@ -271,6 +385,12 @@ class HuaweiTcpDaemon:
                 if self.failed_polls == WARN_AFTER_POLLS:
                     log.warning(f"No data for {WARN_AFTER_POLLS} cycles - keeping last values, "
                                 f"reconnecting every {POLL_INTERVAL}s")
+                # After a longer outage the last values are no longer meaningful:
+                # show "no value" and mark the device as not connected
+                if not self.stale and time.time() - self.last_data > STALE_AFTER_S:
+                    self.stale = True
+                    log.warning(f"No data for {STALE_AFTER_S // 60} min - values invalid, /Connected = 0")
+                    GLib.idle_add(self._apply, dict({p: None for p in LIVE_PATHS}, **{'/Connected': 0}))
 
             remaining = POLL_INTERVAL - (time.time() - start)
             # Sleep in small steps so shutdown is responsive
@@ -279,6 +399,10 @@ class HuaweiTcpDaemon:
                 time.sleep(step)
                 remaining -= step
 
+        # Never leave the inverter limited when the daemon stops
+        if self.limit_supported and self.client is not None:
+            if self._write_limit(self.pmax):
+                log.info("Power limit removed on shutdown")
         self._disconnect()
 
     def run(self):
@@ -292,6 +416,7 @@ class HuaweiTcpDaemon:
         poll_thread.start()
 
         self.mainloop.run()
+        poll_thread.join(timeout=10)   # let it remove the power limit before exiting
         log.info("Daemon stopped")
 
 
