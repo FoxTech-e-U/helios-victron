@@ -116,25 +116,20 @@ You need a cable with 3 wires:
 
 2. **Identify pins** (check your inverter manual):
    ```
-   Common SUN2000 COM Port Layout:
-   1  2  3  4  5  6  7  8  9
-   [  ][  ][  ][  ][G][  ][+][  ][-]
-                     N     A     B
-                     D     /     /
-                           D     D
-                           A     A
-                           T     T
-                           A     A
-                           +     -
+   SUN2000 COM Port Layout (RS485_1):
+   Pin 1: 485A1-1  (DATA+ / A)
+   Pin 2: 485A1-2  (DATA+ / A, daisy-chain out)
+   Pin 3: 485B1-1  (DATA- / B)
+   Pin 4: 485B1-2  (DATA- / B, daisy-chain out)
+   Pin 13: GND
    ```
-   - Pin 5: GND
-   - Pin 7: DATA+ (A)
-   - Pin 9: DATA- (B)
 
 3. **Connect wires**:
-   - GND to Pin 5
-   - DATA+ to Pin 7
-   - DATA- to Pin 9
+   - DATA+ (A) to Pin 1
+   - DATA- (B) to Pin 3
+   - GND to Pin 13
+
+   ⚠️ Do **not** use Pin 1 + Pin 2 — both are A, and the inverter will not respond at all.
 
 ⚠️ **Important**: Double-check your inverter's manual! Pin layouts may vary.
 

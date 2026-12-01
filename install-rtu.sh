@@ -126,6 +126,8 @@ print_success "Filesystem restored to read-only"
 # ---------------------------------------------------------------------------
 print_header "Step 4: Persist via rc.local"
 
+[ -f "$RC_LOCAL" ] || echo '#!/bin/sh' > "$RC_LOCAL"
+
 if ! grep -q "$RC_MARKER" "$RC_LOCAL" 2>/dev/null; then
     cat >> "$RC_LOCAL" << EOF
 
@@ -222,7 +224,7 @@ else
     echo "Common fixes:"
     echo "  1. SDongle plugged in? → Unplug it, then power-cycle the inverter."
     echo "  2. After Huawei firmware update? → Power-cycle (AC off, 2min, back on)."
-    echo "  3. Wrong wiring? → Pin5=GND, Pin7=A(+), Pin9=B(-)"
+    echo "  3. Wrong wiring? → Pin1=A(+), Pin3=B(-), Pin13=GND (Pin1+Pin2 are both A!)"
     echo ""
     echo "Logs: tail -50 /var/log/dbus-modbus-client.${DEVICE}/current | tai64nlocal"
     exit 1

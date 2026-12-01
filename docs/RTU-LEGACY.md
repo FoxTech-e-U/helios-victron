@@ -25,15 +25,23 @@ from it.
 ```
 Huawei SUN2000 (COM Port)          RS485-USB Adapter
 ┌─────────────────────┐           ┌──────────────┐
-│ Pin 5: GND   ──────────────────→│ GND          │
-│ Pin 7: DATA+ (A) ──────────────→│ A / DATA+    │
-│ Pin 9: DATA- (B) ──────────────→│ B / DATA-    │
+│ Pin 1: 485A1 (A, +) ───────────→│ A / DATA+    │
+│ Pin 3: 485B1 (B, -) ───────────→│ B / DATA-    │
+│ Pin 13: GND ───────────────────→│ GND          │
 └─────────────────────┘           └──────────────┘
                                          │ USB
                                   Cerbo GX USB Port
 ```
 
-⚠️ If you get no response at all, try swapping A and B — some installations have
+Confirmed working on a SUN2000-8KTL-M1 with Cerbo GX (Venus OS v3.85).
+
+⚠️ **Pin 1 and Pin 2 are both A** (485A1-1 / 485A1-2), and Pin 3 and Pin 4 are both B
+(485B1-1 / 485B1-2) — the second terminal of each pair is only for daisy-chaining.
+Wiring to Pin 1 + Pin 2 connects A twice and B not at all: the bus stays completely
+silent. Earlier versions of this document listed Pin 7/9, which is wrong for RS485_1.
+Always cross-check against the COM port table in your inverter's manual.
+
+⚠️ If you still get no response at all, try swapping A and B — some installations have
 these reversed relative to what the inverter label suggests.
 
 ### Inverter Configuration (SUN2000 App)
@@ -75,6 +83,15 @@ bash /tmp/install-rtu.sh ttyUSB1
    `dbus-modbus-client` v1.80 no longer auto-discovers plugins)
 5. Adds `rc.local` entries to restore the symlink and import after firmware updates
 6. Configures auto-scan on the specified USB device
+
+### Position (AC input vs. AC output)
+The RTU plugin registers with Position **0 = AC input** by default. If the inverter is
+connected to the AC output of the Multiplus (no external grid meter), switch it to
+**1 = AC output** — either in the GX UI (Settings → Devices → Huawei SUN2000 → Position)
+or via D-Bus:
+```bash
+dbus -y com.victronenergy.settings /Settings/Devices/huawei_sun2000/Position SetValue 1
+```
 
 ## Register Mapping
 

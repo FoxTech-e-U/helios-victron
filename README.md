@@ -194,6 +194,13 @@ The original `huawei.py` RTU plugin for `dbus-modbus-client` remains in this rep
 with a stable RS485 setup. See [docs/RTU-LEGACY.md](docs/RTU-LEGACY.md) for its installation
 instructions. It is no longer the primary supported path.
 
+**RS485 wiring (COM port, RS485_1):** Pin 1 = A (+), Pin 3 = B (−), Pin 13 = GND.
+Pin 1 and Pin 2 are *both* A (Pin 3 and Pin 4 both B) — they're only the daisy-chain pair,
+so wiring Pin 1 + Pin 2 leaves the bus completely silent. Earlier versions of these docs
+listed Pin 7/9, which was wrong. With Pin 1/3 the plugin is confirmed working on a
+SUN2000-8KTL-M1 with Cerbo GX on Venus OS v3.85 (`dbus-modbus-client` v1.83), settings
+9600 8N1, address 1.
+
 ## 🤝 Contributing
 
 Contributions welcome, especially:
