@@ -1,36 +1,41 @@
 # ☀️ Helios-Victron
 
-**Huawei SUN2000 Modbus TCP Integration for Victron Energy GX Devices**
+**Huawei SUN2000 Modbus RTU / TCP Integration for Victron Energy GX Devices**
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![Victron Venus OS](https://img.shields.io/badge/Victron-Venus%20OS%203.70+-blue)](https://www.victronenergy.com/)
 [![Huawei SUN2000](https://img.shields.io/badge/Huawei-SUN2000-red)](https://solar.huawei.com/)
 [!["Buy Me A Coffee"](https://www.buymeacoffee.com/assets/img/custom_images/orange_img.png)](https://buymeacoffee.com/olli_foxtech)
 
-Integration for connecting Huawei SUN2000 series inverters to Victron Energy GX devices (Cerbo GX, Venus GX, etc.) via Modbus TCP through the Huawei SDongle.
+Integration for connecting Huawei SUN2000 series inverters to Victron Energy GX devices
+(Cerbo GX, Venus GX, etc.) — via **Modbus RTU (RS485)** directly at the inverter's COM port
+(recommended), or via **Modbus TCP** through the Huawei SDongle.
 
-## ⚠️ Why Modbus TCP instead of RTU
+## ✅ RTU is the recommended path again (v2.1.0)
 
-This project originally used Modbus RTU (RS485). **We moved to Modbus TCP** after extensive
-troubleshooting revealed that RTU communication with the Huawei COM port was unreliable in
-practice — inconsistent responses, frequent hangs after Cerbo reboots or Huawei firmware
-updates, and behavior that pointed to marginal signal quality at the physical COM port itself
-(not the cabling or the RS485 bus, which stayed fully reliable for a co-located ABB Terra AC
-wallbox on the same cable run).
+In v2.0.0 this project switched to Modbus TCP because RS485 communication with the Huawei
+looked unreliable: inconsistent responses, hangs, and errors on the shared bus that also
+affected an ABB Terra AC wallbox on the same cable.
 
-Modbus TCP via the SDongle proved consistently stable in comparison. If you have a working
-RTU setup, you're welcome to keep using it — the legacy `huawei.py` RTU plugin for
-`dbus-modbus-client` is still included in this repo for that purpose. But **TCP is now the
-recommended and actively maintained path.**
+**The root cause was the wiring, not the Huawei COM port.** Earlier versions of this
+documentation listed Pin 7/9 for A/B. Those pins most likely belong to the inverter's
+second RS485 port (RS485_2, used for the Huawei power meter), where the inverter acts as
+**master** and keeps transmitting on its own — which explains both the unreliable
+responses and the disturbances on a shared bus. The correct port for an external
+Modbus master like the Cerbo GX is **RS485_1: Pin 1 = A, Pin 3 = B, Pin 13 = GND**.
 
-### Key differences from RTU
-- Runs as an **independent Python daemon** (`helios-huawei-tcp.py`), not a `dbus-modbus-client` plugin
-- Registers its own D-Bus service directly using Victron's `VeDbusService`
-- Opens a **fresh TCP connection for every register block** — the SDongle only tolerates a
-  few consecutive requests per connection before dropping it
-- RS485 (RTU) and the SDongle **cannot be used simultaneously** — if you switch to TCP,
-  physically remove the RS485 connection to the Huawei COM port (other devices, like an ABB
-  Terra AC wallbox, can keep using RS485 independently on the same bus)
+With the corrected wiring RTU is confirmed working (SUN2000-8KTL-M1, Cerbo GX,
+Venus OS v3.85, 9600 8N1, address 1), so it's the recommended setup again:
+
+| | **RTU (recommended)** | **TCP (alternative)** |
+|---|---|---|
+| Connection | RS485-USB adapter at the COM port | SDongle (WLAN/LAN) |
+| Software | `huawei.py` plugin for Victron's `dbus-modbus-client` | standalone daemon `helios-huawei-tcp.py` |
+| Depends on | cable only | dongle IP, WLAN, Modbus TCP enabled in the dongle |
+| Installer | `install-rtu.sh` | `install.sh` |
+
+Both register the same D-Bus service (`com.victronenergy.pvinverter.huawei_sun2000`), so
+only one of them may be installed. Each installer removes the other one automatically.
 
 ## 🌟 Features
 
@@ -39,18 +44,60 @@ recommended and actively maintained path.**
 - ✅ Energy monitoring — daily yield and lifetime total
 - ✅ Temperature & efficiency
 - ✅ Native Victron dashboard and VRM Portal integration
-- ✅ Independent of `dbus-modbus-client` — survives its version changes
 - ✅ Venus OS 3.70+ compatible (read-only filesystem via `/data/` + rc.local)
 
 ## 📋 Compatibility
 
 ### Tested Hardware
 - **Inverter**: Huawei SUN2000-8KTL-M1 (Model ID: 428)
-- **GX Device**: Cerbo GX (Venus OS v3.70)
-- **Dongle**: Huawei SDongle-A (WLAN), fixed IP via DHCP reservation
+- **GX Device**: Cerbo GX (Venus OS v3.70, v3.85)
+- **RTU**: FTDI FT232R RS485-USB adapter, 9600 8N1, address 1
+- **TCP**: Huawei SDongle-A (WLAN), fixed IP via DHCP reservation
 
-## 🔌 Network Setup
+## 🔌 Option A: Modbus RTU (recommended)
 
+### Wiring (COM port, RS485_1)
+```
+Huawei SUN2000 (COM Port)          RS485-USB Adapter
+┌─────────────────────┐           ┌──────────────┐
+│ Pin 1: 485A1 (A, +) ───────────→│ A / DATA+    │
+│ Pin 3: 485B1 (B, -) ───────────→│ B / DATA-    │
+│ Pin 13: GND ───────────────────→│ GND          │
+└─────────────────────┘           └──────────────┘
+                                         │ USB
+                                  Cerbo GX USB Port
+```
+
+- ⚠️ **Pin 1 and Pin 2 are both A** (Pin 3 and Pin 4 both B) — the second terminal is only
+  for daisy-chaining. Pin 1 + Pin 2 leaves the bus completely silent.
+- ⚠️ **Do not use Pin 7/9** (RS485_2) — see above.
+- Always cross-check against the COM port table in your inverter's manual.
+
+### Inverter settings (SUN2000 App → Settings → Communication → RS485_1)
+Mode **Slave**, **9600** baud, **8N1**, address **1**.
+
+### Install
+```bash
+wget -O /tmp/install-rtu.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install-rtu.sh
+bash /tmp/install-rtu.sh ttyUSB0
+```
+
+The installer copies `huawei.py` to `/data/helios-victron/`, links it into
+`dbus-modbus-client`, patches the `import huawei` line, persists everything via
+`rc.local`, removes a TCP daemon if one is installed, and waits for the inverter to
+appear. Details and troubleshooting: [docs/RTU.md](docs/RTU.md).
+
+### Position
+The plugin registers with Position **0 = AC input** by default. If the inverter is
+connected to the AC output of the Multiplus, switch it to **1 = AC output** (GX UI:
+Settings → Devices → Huawei SUN2000 → Position, or):
+```bash
+dbus -y com.victronenergy.settings /Settings/Devices/huawei_sun2000/Position SetValue 1
+```
+
+## 📡 Option B: Modbus TCP (via SDongle)
+
+### Network Setup
 1. Give the SDongle a **fixed/reserved IP** on your network (DHCP reservation recommended)
 2. Enable Modbus TCP on the inverter (SUN2000 App → Installer login → Communication → Modbus TCP)
    - Default port: **502**
@@ -68,9 +115,7 @@ print('Model ID:', r.registers[0] if hasattr(r,'registers') else 'no response')
 c.close()"
 ```
 
-## 🚀 Installation
-
-### One-line install (recommended)
+### Install
 ```bash
 wget -O /tmp/install.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install.sh
 bash /tmp/install.sh <dongle-ip>
@@ -82,8 +127,15 @@ bash /tmp/install.sh <dongle-ip>
 3. Sets the dongle IP in the daemon config
 4. Installs and starts a runit service (`/service/helios-huawei-tcp`)
 5. Adds `rc.local` entries to restore the service after firmware updates
-6. If a legacy RTU `huawei.py` plugin is detected on `ttyUSB*`, removes it and its
+6. If the RTU `huawei.py` plugin is installed, removes it and its
    `dbus-modbus-client.py` import to avoid a duplicate/conflicting D-Bus service
+
+### How the TCP daemon works
+- Runs as an **independent Python daemon** (`helios-huawei-tcp.py`), not a `dbus-modbus-client` plugin
+- Registers its own D-Bus service directly using Victron's `VeDbusService`
+- Opens a **fresh TCP connection for every register block** — the SDongle only tolerates a
+  few consecutive requests per connection before dropping it
+- Position is fixed to AC output (1)
 
 ### Manual installation
 ```bash
@@ -106,7 +158,7 @@ chmod 755 /service/helios-huawei-tcp/run
 chmod 755 /service/helios-huawei-tcp/log/run
 ```
 
-## ⚙️ Configuration
+### Configuration
 
 Edit the top of `helios-huawei-tcp.py`:
 
@@ -154,22 +206,33 @@ not an error. The inverter simply doesn't respond to those registers outside nor
 ## 🔧 Monitoring & Troubleshooting
 
 ```bash
-# Live data
+# Live data (RTU and TCP)
 dbus -y com.victronenergy.pvinverter.huawei_sun2000 / GetValue
 
-# Service status
-svstat /service/helios-huawei-tcp
+# RTU: dbus-modbus-client log (adjust ttyUSB0)
+tail -f /var/log/dbus-modbus-client.ttyUSB0/current | tai64nlocal
 
-# Logs
+# TCP: daemon status and log
+svstat /service/helios-huawei-tcp
 tail -f /var/log/helios-huawei-tcp/current | tai64nlocal
 ```
 
-### Poll cycle taking a long time / low register count
+### RTU: inverter not detected
+1. Check the wiring: **Pin 1 = A, Pin 3 = B, Pin 13 = GND** — not Pin 1+2, not Pin 7/9
+2. Try swapping A/B
+3. Inverter RS485_1 set to Slave, 9600 8N1, address 1
+4. Power-cycle the inverter after changing settings or after a Huawei firmware update
+5. Unknown model? The log shows the Model ID read from register 30070 — add it to
+   `models` in `huawei.py`
+
+More in [docs/RTU.md](docs/RTU.md).
+
+### TCP: poll cycle taking a long time / low register count
 Normal at night — unanswered registers each wait out `CONNECT_TIMEOUT` before moving on.
 During the day with the inverter active, expect most/all of the ~14 register groups to
 respond and cycle times to drop significantly.
 
-### No registers responding at all
+### TCP: no registers responding at all
 ```bash
 # Test the dongle directly
 python3 -c "
@@ -182,24 +245,8 @@ If this fails: check the dongle's IP hasn't changed, and that Modbus TCP is stil
 in the SUN2000 App.
 
 ### After Venus OS update
-`rc.local` restores the service automatically on boot. If it doesn't come back:
-```bash
-wget -O /tmp/install.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install.sh
-bash /tmp/install.sh <dongle-ip>
-```
-
-## 📜 Legacy: RTU Plugin
-
-The original `huawei.py` RTU plugin for `dbus-modbus-client` remains in this repo for anyone
-with a stable RS485 setup. See [docs/RTU-LEGACY.md](docs/RTU-LEGACY.md) for its installation
-instructions. It is no longer the primary supported path.
-
-**RS485 wiring (COM port, RS485_1):** Pin 1 = A (+), Pin 3 = B (−), Pin 13 = GND.
-Pin 1 and Pin 2 are *both* A (Pin 3 and Pin 4 both B) — they're only the daisy-chain pair,
-so wiring Pin 1 + Pin 2 leaves the bus completely silent. Earlier versions of these docs
-listed Pin 7/9, which was wrong. With Pin 1/3 the plugin is confirmed working on a
-SUN2000-8KTL-M1 with Cerbo GX on Venus OS v3.85 (`dbus-modbus-client` v1.83), settings
-9600 8N1, address 1.
+`rc.local` restores the plugin (RTU) or service (TCP) automatically on boot. If it doesn't
+come back, re-run the installer you used.
 
 ## 🤝 Contributing
 
@@ -207,6 +254,7 @@ Contributions welcome, especially:
 - Testing with other SUN2000 models
 - Testing with other Venus OS versions
 - Reports on RTU vs TCP reliability on different hardware
+- Confirmed COM port pinouts for other SUN2000 series (M0, M2, MAP0, …)
 
 ## 📜 License
 

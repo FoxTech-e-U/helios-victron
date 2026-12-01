@@ -1,23 +1,17 @@
-# Legacy: Modbus RTU Installation
+# Modbus RTU Installation (recommended)
 
-> ⚠️ **This is no longer the recommended installation method.** See the main
-> [README](../README.md) for why this project moved to Modbus TCP. This document
-> is kept for anyone with a confirmed-stable RS485 setup who wants to keep using RTU,
-> or who wants to try RTU first before deciding to switch to TCP.
+This is the recommended way to connect a Huawei SUN2000 to a Victron GX device: an
+RS485-USB adapter at the inverter's COM port, read by Victron's own `dbus-modbus-client`
+with the `huawei.py` plugin from this repo.
 
-## When RTU might still work for you
+## Why RTU was "unreliable" before
 
-RTU reliability appears to depend heavily on the physical condition of the Huawei
-COM port itself, not on general RS485 wiring quality. If you already have a wallbox
-or other RS485 device sharing the same cable run and it stays reliable while the
-Huawei does not, that's a strong signal the issue is the Huawei port — TCP will
-very likely be more stable for you too.
-
-If you haven't tested yet and want to try RTU first, follow this guide. If you see
-intermittent "no response" errors that come and go without a clear cause (not fixed
-by re-wiring, re-terminating, or power-cycling), switch to TCP rather than
-continuing to troubleshoot RTU — this is the exact symptom that led us to move away
-from it.
+v2.0.0 moved this project to Modbus TCP after RS485 looked unreliable — intermittent
+"no response" errors, hangs, and disturbances that also affected an ABB Terra AC wallbox
+on the same cable. The cause was the documented wiring: Pin 7/9 instead of Pin 1/3.
+Pin 7/9 most likely belong to RS485_2 (Huawei power meter port), where the inverter is
+the bus **master** and transmits on its own. With RS485_1 (Pin 1/3) the inverter is a
+plain slave and answers reliably.
 
 ## Hardware Connection
 
@@ -72,7 +66,7 @@ on) to reinitialize the RS485 stack.
 
 ```bash
 wget -O /tmp/install-rtu.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install-rtu.sh
-bash /tmp/install-rtu.sh ttyUSB1
+bash /tmp/install-rtu.sh ttyUSB0
 ```
 
 ### What the installer does
@@ -82,7 +76,9 @@ bash /tmp/install-rtu.sh ttyUSB1
 4. Patches `import huawei` into `dbus-modbus-client.py` (required since
    `dbus-modbus-client` v1.80 no longer auto-discovers plugins)
 5. Adds `rc.local` entries to restore the symlink and import after firmware updates
-6. Configures auto-scan on the specified USB device
+6. Removes the Modbus TCP daemon (`helios-huawei-tcp`) if installed — both register
+   the same D-Bus service
+7. Configures auto-scan on the specified USB device
 
 ### Position (AC input vs. AC output)
 The RTU plugin registers with Position **0 = AC input** by default. If the inverter is
@@ -106,8 +102,8 @@ identically to both RTU and TCP, only the transport differs.
 2. Power-cycle the inverter (AC breaker off, 2 min, back on)
 3. Try swapping A/B
 4. Check the connection at the inverter's COM terminal is firmly seated
-5. If failures persist without a clear pattern — **this is the signal to switch to TCP**,
-   not a wiring problem to keep chasing
+5. Verify you're on RS485_1 (Pin 1/3), not RS485_2 (Pin 7/9) — RS485_2 is a master
+   port and produces exactly these intermittent, pattern-less failures
 
 ### After any Huawei firmware update
 The RS485 stack can hang after a firmware update even with correct settings.
@@ -122,10 +118,14 @@ dbus -y com.victronenergy.settings /Settings/ModbusClient/ttyUSB1/Devices \
 svc -t /service/dbus-modbus-client.serial.ttyUSB1
 ```
 
+## Migrating from TCP to RTU
+
+Just run `install-rtu.sh` — it stops and removes the `helios-huawei-tcp` service and its
+`rc.local` entry. You can unplug the SDongle afterwards (see above).
+
 ## Migrating to TCP
 
-If RTU is giving you trouble, see the main [README](../README.md) for the TCP
-installation. Both methods register the same D-Bus service name
+See the main [README](../README.md) for the TCP installation. Both methods register the same D-Bus service name
 (`com.victronenergy.pvinverter.huawei_sun2000`) — running both at once creates a
 conflict. The TCP installer detects and automatically removes the RTU plugin;
 if migrating manually, remove the RTU plugin first:

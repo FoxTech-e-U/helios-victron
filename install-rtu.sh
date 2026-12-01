@@ -1,17 +1,17 @@
 #!/bin/bash
 #
-# Helios-Victron Installation Script
-# ===================================
+# Helios-Victron Installation Script (Modbus RTU)
+# ================================================
 #
 # Installs Huawei SUN2000 Modbus RTU integration on Victron Cerbo GX.
 # Compatible with Venus OS 3.70+ (read-only filesystem).
 #
 # Usage (run directly on Cerbo GX):
-#   wget -O /tmp/install.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install.sh
-#   bash /tmp/install.sh [ttyUSBX]
+#   wget -O /tmp/install-rtu.sh https://raw.githubusercontent.com/FoxTech-e-U/helios-victron/master/install-rtu.sh
+#   bash /tmp/install-rtu.sh [ttyUSBX]
 #
 # Or if you have the repo cloned locally:
-#   ./install.sh [ttyUSBX]
+#   ./install-rtu.sh [ttyUSBX]
 #
 
 set -e
@@ -88,6 +88,19 @@ fi
 print_success "Using device: $DEVICE"
 
 # ---------------------------------------------------------------------------
+# Step 2b: Remove TCP daemon if present (same D-Bus service name)
+# ---------------------------------------------------------------------------
+TCP_SERVICE="/service/helios-huawei-tcp"
+if [ -d "$TCP_SERVICE" ] || [ -d "$DATA_DIR/service/helios-huawei-tcp" ]; then
+    print_warning "Modbus TCP daemon detected — removing to avoid duplicate D-Bus service"
+    svc -d "$TCP_SERVICE" "$TCP_SERVICE/log" 2>/dev/null || true
+    rm -rf "$TCP_SERVICE" "$DATA_DIR/service/helios-huawei-tcp"
+    # rc.local block written by install.sh: marker line through its closing "fi"
+    sed -i '/^# helios-victron TCP daemon/,/^fi$/d' "$RC_LOCAL" 2>/dev/null || true
+    print_success "TCP daemon removed (SDongle can be unplugged)"
+fi
+
+# ---------------------------------------------------------------------------
 # Step 3: Install to /data/ and create symlink
 # ---------------------------------------------------------------------------
 print_header "Step 3: Install Plugin"
@@ -128,7 +141,7 @@ print_header "Step 4: Persist via rc.local"
 
 [ -f "$RC_LOCAL" ] || echo '#!/bin/sh' > "$RC_LOCAL"
 
-if ! grep -q "$RC_MARKER" "$RC_LOCAL" 2>/dev/null; then
+if ! grep -qx "$RC_MARKER" "$RC_LOCAL" 2>/dev/null; then
     cat >> "$RC_LOCAL" << EOF
 
 $RC_MARKER
@@ -146,7 +159,7 @@ else
     # Update existing entry
     print_info "Updating existing rc.local entry..."
     # Remove old entry and rewrite
-    sed -i "/$RC_MARKER/,/^mount -o remount,ro \//d" "$RC_LOCAL" 2>/dev/null || true
+    sed -i "/^$RC_MARKER$/,/^mount -o remount,ro \//d" "$RC_LOCAL" 2>/dev/null || true
     cat >> "$RC_LOCAL" << EOF
 
 $RC_MARKER
@@ -240,7 +253,7 @@ echo "  Import:     patched into dbus-modbus-client.py"
 echo "  Persistent: $RC_LOCAL (auto-restore after firmware updates)"
 echo ""
 echo "To update to latest version:"
-echo "  wget -O /tmp/install.sh $REPO_URL/install.sh && bash /tmp/install.sh $DEVICE"
+echo "  wget -O /tmp/install-rtu.sh $REPO_URL/install-rtu.sh && bash /tmp/install-rtu.sh $DEVICE"
 echo ""
 echo "⚠ SDongle and RS485 cannot be used simultaneously."
 echo "⚠ After Huawei firmware update: power-cycle the inverter."
