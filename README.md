@@ -133,9 +133,14 @@ bash /tmp/install.sh <dongle-ip>
 ### How the TCP daemon works
 - Runs as an **independent Python daemon** (`helios-huawei-tcp.py`), not a `dbus-modbus-client` plugin
 - Registers its own D-Bus service directly using Victron's `VeDbusService`
-- Opens a **fresh TCP connection for every register block** — the SDongle only tolerates a
-  few consecutive requests per connection before dropping it
-- Position is fixed to AC output (1)
+- Keeps **one persistent TCP connection** and reads three contiguous register blocks per
+  cycle (~0.2 s), every 3 s
+- The SDongle needs **~1 s after connecting** before it answers — earlier versions (≤ 2.0.1)
+  waited only 0.1 s and reconnected for every register, so a cycle took ~30 s with most
+  registers failing
+- The SDongle accepts **only one Modbus TCP client at a time** — stop the daemon
+  (`svc -d /service/helios-huawei-tcp`) before testing the dongle with another tool
+- Model and serial number are read from the inverter; position is fixed to AC output (1)
 
 ### Manual installation
 ```bash
@@ -166,8 +171,10 @@ Edit the top of `helios-huawei-tcp.py`:
 DONGLE_IP        = '172.20.0.186'   # your SDongle's fixed IP
 DONGLE_PORT      = 502
 MODBUS_UNIT      = 1
-POLL_INTERVAL    = 10                # seconds between full poll cycles
-CONNECT_TIMEOUT  = 2                 # seconds per register block
+POLL_INTERVAL    = 3                 # seconds between poll cycles
+CONNECT_TIMEOUT  = 3                 # seconds per request
+CONNECT_SETTLE   = 1.0               # SDongle needs ~1s after connect before answering
+MAX_FAILED_POLLS = 5                 # failed cycles before values are cleared
 DEVICE_INSTANCE  = 20
 ```
 
@@ -227,19 +234,20 @@ tail -f /var/log/helios-huawei-tcp/current | tai64nlocal
 
 More in [docs/RTU.md](docs/RTU.md).
 
-### TCP: poll cycle taking a long time / low register count
-Normal at night — unanswered registers each wait out `CONNECT_TIMEOUT` before moving on.
-During the day with the inverter active, expect most/all of the ~14 register groups to
-respond and cycle times to drop significantly.
+### TCP: values update slowly (versions ≤ 2.0.1)
+Update to v2.2.0 or later — see "How the TCP daemon works" above. After 5 failed cycles
+the values are cleared and `/Connected` is set to 0, so stale values are never shown.
 
 ### TCP: no registers responding at all
 ```bash
-# Test the dongle directly
+# Test the dongle directly (stop the daemon first - one client at a time)
+svc -d /service/helios-huawei-tcp
 python3 -c "
 from pymodbus.client.sync import ModbusTcpClient
 c = ModbusTcpClient('<dongle-ip>', port=502, timeout=5)
 print('Connected:', c.connect())
 c.close()"
+svc -u /service/helios-huawei-tcp
 ```
 If this fails: check the dongle's IP hasn't changed, and that Modbus TCP is still enabled
 in the SUN2000 App.

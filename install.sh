@@ -51,7 +51,15 @@ fi
 
 print_header "Step 1: Verify Dongle Connectivity"
 
-python3 - "$DONGLE_IP" << 'PYEOF'
+# The SDongle accepts only one Modbus TCP client at a time - pause a running
+# daemon (update/re-install) so the test below can connect
+if [ -d "$SERVICE_DIR" ]; then
+    print_info "Pausing running daemon for the connectivity test..."
+    svc -d "$SERVICE_DIR" 2>/dev/null || true
+    sleep 3
+fi
+
+if ! python3 - "$DONGLE_IP" << 'PYEOF'
 import sys, time
 from pymodbus.client.sync import ModbusTcpClient
 ip = sys.argv[1]
@@ -68,8 +76,7 @@ else:
     sys.exit(1)
 c.close()
 PYEOF
-
-if [ $? -ne 0 ]; then
+then
     print_error "Could not reach Huawei inverter via TCP at $DONGLE_IP:502"
     echo ""
     echo "Check:"
@@ -110,30 +117,34 @@ chmod 755 "$DATA_DIR/helios-huawei-tcp.py"
 print_success "Installed to $DATA_DIR/ (dongle IP: $DONGLE_IP)"
 
 # ---------------------------------------------------------------------------
-# Step 4: Disable legacy RTU plugin if present (avoid duplicate D-Bus service)
+# Step 4: Remove RTU plugin if present (avoid duplicate D-Bus service)
 # ---------------------------------------------------------------------------
-print_header "Step 4: Check for Legacy RTU Plugin"
+print_header "Step 4: Check for RTU Plugin"
 
 MODBUS_DIR="/opt/victronenergy/dbus-modbus-client"
-if [ -f "$MODBUS_DIR/huawei.py" ] || grep -q "^import huawei$" "$MODBUS_DIR/dbus-modbus-client.py" 2>/dev/null; then
-    print_warning "Legacy RTU huawei.py plugin detected — removing to avoid duplicate D-Bus service"
+if [ -e "$MODBUS_DIR/huawei.py" ] || grep -q "^import huawei$" "$MODBUS_DIR/dbus-modbus-client.py" 2>/dev/null; then
+    print_warning "RTU huawei.py plugin detected — removing to avoid duplicate D-Bus service"
     mount -o remount,rw /
     sed -i '/^import huawei$/d' "$MODBUS_DIR/dbus-modbus-client.py" 2>/dev/null || true
+    # Old installers also added "import abb_terra" - a missing module crashes dbus-modbus-client
+    [ -e "$MODBUS_DIR/abb_terra.py" ] || sed -i '/^import abb_terra$/d' "$MODBUS_DIR/dbus-modbus-client.py" 2>/dev/null || true
     rm -f "$MODBUS_DIR/huawei.py"
     rm -rf "$MODBUS_DIR/__pycache__/" 2>/dev/null || true
     mount -o remount,ro /
-    print_success "Legacy RTU plugin removed"
-
-    # Remove old rc.local entry if present
-    sed -i "/# helios-victron$/,/^mount -o remount,ro \//d" "$RC_LOCAL" 2>/dev/null || true
+    print_success "RTU plugin removed"
 
     print_info "Restarting dbus-modbus-client to drop RTU Huawei..."
-    for svc in /service/dbus-modbus-client.serial.*; do
+    for svc in /service/dbus-modbus-client /service/dbus-modbus-client.serial.*; do
         [ -e "$svc" ] && svc -t "$svc" 2>/dev/null || true
     done
 else
-    print_info "No legacy RTU plugin found"
+    print_info "No RTU plugin found"
 fi
+
+# Always remove the RTU rc.local entries - otherwise they re-install the plugin
+# after the next firmware update, even if it isn't active right now
+sed -i '/^# helios-victron$/,/^mount -o remount,ro \//d' "$RC_LOCAL" 2>/dev/null || true
+sed -i '/^# helios-victron: add huawei/,/^fi$/d' "$RC_LOCAL" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # Step 5: Install runit service
@@ -166,6 +177,8 @@ print_success "runit service installed: $SERVICE_DIR"
 # ---------------------------------------------------------------------------
 print_header "Step 6: Persist via rc.local"
 
+[ -f "$RC_LOCAL" ] || echo '#!/bin/sh' > "$RC_LOCAL"
+
 if ! grep -q "$RC_MARKER" "$RC_LOCAL" 2>/dev/null; then
     cat >> "$RC_LOCAL" << EOF
 
@@ -189,9 +202,12 @@ fi
 # ---------------------------------------------------------------------------
 print_header "Step 7: Start Service"
 
-touch "$SERVICE_DIR/down"
-sleep 1
+# svc -u: start (also after the pause in step 1), svc -t: restart so an
+# update actually runs the new code instead of the old process
 rm -f "$SERVICE_DIR/down"
+sleep 2   # give runsvdir time to pick up a newly created service
+svc -u "$SERVICE_DIR" 2>/dev/null || true
+svc -t "$SERVICE_DIR" 2>/dev/null || true
 sleep 3
 
 STATUS=$(svstat "$SERVICE_DIR" 2>/dev/null || echo "unknown")
@@ -229,7 +245,7 @@ echo "  tail -f /var/log/helios-huawei-tcp/current | tai64nlocal"
 echo "  dbus -y com.victronenergy.pvinverter.huawei_sun2000 / GetValue"
 echo ""
 echo "⚠ RS485 (RTU) and the SDongle cannot be used simultaneously."
-echo "  If a wallbox or other device needs RS485, connect it directly to"
-echo "  the Cerbo — do not share the bus with the Huawei COM port."
+echo "  Modbus RTU via RS485_1 (Pin 1 = A, Pin 3 = B, Pin 13 = GND) is the"
+echo "  recommended setup - see install-rtu.sh."
 echo ""
 print_success "Done! ☀️"

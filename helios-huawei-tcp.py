@@ -6,16 +6,20 @@ Helios Huawei SUN2000 TCP Daemon
 Publishes Huawei SUN2000 inverter data to Victron D-Bus via Modbus TCP
 (through the Huawei SDongle), independent of dbus-modbus-client.
 
-Why TCP instead of RTU:
-  The Huawei RS485 stack frequently hangs after Cerbo reboots or Huawei
-  firmware updates, requiring inverter power-cycles to recover. Modbus TCP
-  via the SDongle has proven more stable in testing. RS485 and the SDongle
-  cannot be used simultaneously, so this daemon replaces the RTU connection
-  for the Huawei entirely (ABB Terra keeps using RTU on ttyUSB1).
+Modbus RTU (huawei.py plugin) is the recommended integration since v2.1.0 -
+this daemon is the alternative for installations without an RS485
+connection to the inverter.
 
-  The SDongle only allows a few consecutive requests per TCP connection
-  before closing it, so this daemon opens a fresh connection for every
-  register block it reads.
+SDongle behaviour (measured on SDongle-A, SUN2000-8KTL-M1):
+  - The dongle needs ~1s after a TCP connect before it answers requests.
+    Requests sent earlier time out. (Versions up to 2.0.1 waited only 0.1s
+    and opened a new connection per register, which made every poll cycle
+    take ~30s with most registers failing.)
+  - Once settled, a single connection handles consecutive requests fine,
+    so this daemon keeps one persistent connection and reads three
+    contiguous register blocks per cycle (~0.2s total).
+  - Only one Modbus TCP client at a time is accepted - stop this daemon
+    before testing the dongle with another tool.
 
 This daemon registers its own D-Bus service (com.victronenergy.pvinverter.
 huawei_sun2000) using Victron's VeDbusService, replacing the RTU-based
@@ -27,7 +31,6 @@ License: GPL-3.0
 """
 
 import sys
-import os
 import time
 import logging
 import signal
@@ -49,15 +52,30 @@ DONGLE_IP        = '172.20.0.186'
 DONGLE_PORT      = 502
 MODBUS_UNIT      = 1
 
-POLL_INTERVAL    = 10        # seconds between full poll cycles
-CONNECT_TIMEOUT  = 2         # seconds (local network TCP - fast fail if no response)
-INTER_READ_DELAY = 0.3       # seconds between register block reads
+POLL_INTERVAL    = 3         # seconds between poll cycles
+CONNECT_TIMEOUT  = 3         # seconds per request
+CONNECT_SETTLE   = 1.0       # seconds the SDongle needs after connect before answering
+MAX_FAILED_POLLS = 5         # consecutive failed cycles before values are cleared
 
 DEVICE_INSTANCE  = 20
 
 LOG_LEVEL        = logging.INFO
 
 log = logging.getLogger(__name__)
+
+# Contiguous register blocks (SUN2000MA Modbus Interface Definitions, Issue 09)
+BLOCK_PV    = (32016, 2)     # PV1 voltage, PV1 current
+BLOCK_AC    = (32064, 27)    # input power ... fault code (32064-32090)
+BLOCK_YIELD = (32106, 10)    # accumulated yield ... daily yield (32106-32115)
+
+DATA_PATHS = [
+    '/StatusCode', '/ErrorCode',
+    '/Ac/Power', '/Ac/L1/Power', '/Ac/L2/Power', '/Ac/L3/Power',
+    '/Ac/Energy/Forward', '/Yield/Power', '/Ac/Frequency', '/Efficiency', '/Temperature',
+    '/Ac/L1/Voltage', '/Ac/L2/Voltage', '/Ac/L3/Voltage',
+    '/Ac/L1/Current', '/Ac/L2/Current', '/Ac/L3/Current',
+    '/Dc/0/Power', '/Dc/0/Voltage', '/Dc/0/Current',
+]
 
 
 def setup_logging():
@@ -67,32 +85,6 @@ def setup_logging():
         datefmt='%Y-%m-%d %H:%M:%S',
         handlers=[logging.StreamHandler(sys.stdout)]
     )
-
-
-def read_block(ip, port, start, count, unit=MODBUS_UNIT, timeout=CONNECT_TIMEOUT):
-    """Open a fresh TCP connection, read one block, close. Returns registers or None."""
-    log.debug(f"read_block: connecting for reg {start}...")
-    client = ModbusTcpClient(ip, port=port, timeout=timeout)
-    try:
-        if not client.connect():
-            log.debug(f"read_block: connect() failed for reg {start}")
-            return None
-        log.debug(f"read_block: connected, reading reg {start}")
-        time.sleep(0.1)
-        r = client.read_holding_registers(start, count, unit=unit)
-        log.debug(f"read_block: read done for reg {start}")
-        if hasattr(r, 'registers'):
-            return r.registers
-        return None
-    except Exception as e:
-        log.debug(f"read_block {start}/{count}: {e}")
-        return None
-    finally:
-        try:
-            client.close()
-        except Exception:
-            pass
-        log.debug(f"read_block: closed for reg {start}")
 
 
 def u32(regs, idx, signed=False):
@@ -108,9 +100,16 @@ def i16(val):
     return val
 
 
+def text(regs):
+    raw = b''.join(r.to_bytes(2, 'big') for r in regs)
+    return raw.split(b'\x00')[0].decode('ascii', errors='ignore').strip()
+
+
 class HuaweiTcpDaemon:
     def __init__(self):
         self.running = True
+        self.client = None
+        self.failed_polls = 0
         signal.signal(signal.SIGTERM, self._shutdown)
         signal.signal(signal.SIGINT, self._shutdown)
 
@@ -126,18 +125,18 @@ class HuaweiTcpDaemon:
         svc = VeDbusService('com.victronenergy.pvinverter.huawei_sun2000', register=False)
 
         svc.add_path('/Mgmt/ProcessName', __file__)
-        svc.add_path('/Mgmt/ProcessVersion', '2.0.1-tcp')
+        svc.add_path('/Mgmt/ProcessVersion', '2.2.0-tcp')
         svc.add_path('/Mgmt/Connection', f'Modbus TCP {DONGLE_IP}:{DONGLE_PORT}')
         svc.add_path('/DeviceInstance', DEVICE_INSTANCE)
         svc.add_path('/ProductId', 0xB042)
         svc.add_path('/ProductName', 'Huawei SUN2000')
-        svc.add_path('/Model', 'SUN2000-8KTL-M1')
+        svc.add_path('/Model', 'SUN2000')
         svc.add_path('/Connected', 0)
         svc.add_path('/AllowedRoles', ['pvinverter'])
         svc.add_path('/Role', 'pvinverter')
         svc.add_path('/Position', 1)
         svc.add_path('/NrOfPhases', 3)
-        svc.add_path('/Serial', 'tcp-dongle')
+        svc.add_path('/Serial', None)
 
         # Data paths
         svc.add_path('/StatusCode', None)
@@ -165,118 +164,95 @@ class HuaweiTcpDaemon:
         log.info("D-Bus service registered: com.victronenergy.pvinverter.huawei_sun2000")
         return svc
 
+    # -------------------------------------------------------------------------
+    # Modbus
+    # -------------------------------------------------------------------------
+    def _connect(self):
+        client = ModbusTcpClient(DONGLE_IP, port=DONGLE_PORT, timeout=CONNECT_TIMEOUT)
+        if not client.connect():
+            log.warning(f"Connect to {DONGLE_IP}:{DONGLE_PORT} failed")
+            return None
+        time.sleep(CONNECT_SETTLE)
+        self.client = client
+        log.info(f"Connected to {DONGLE_IP}:{DONGLE_PORT}")
+
+        info = {}
+        model = self._read(30000, 15)
+        if model:
+            info['/Model'] = text(model)
+        serial = self._read(30015, 10)
+        if serial:
+            info['/Serial'] = text(serial)
+        if info:
+            GLib.idle_add(self._apply, info)
+        return client
+
+    def _disconnect(self):
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+        self.client = None
+
+    def _read(self, start, count):
+        """Read one block on the persistent connection. Returns registers or None."""
+        try:
+            r = self.client.read_holding_registers(start, count, unit=MODBUS_UNIT)
+        except Exception as e:
+            log.debug(f"read {start}/{count}: {e}")
+            return None
+        if hasattr(r, 'registers'):
+            return r.registers
+        log.debug(f"read {start}/{count}: {r}")
+        return None
+
+    # -------------------------------------------------------------------------
+    # Polling
+    # -------------------------------------------------------------------------
     def poll_once(self):
-        """One full poll cycle. Each register group gets its own TCP connection."""
-        svc = self.service
-        ok_count = 0
-        total = 0
+        """Read all blocks. Returns a dict of D-Bus updates, or None on failure."""
+        pv = self._read(*BLOCK_PV)
+        ac = self._read(*BLOCK_AC)
+        yld = self._read(*BLOCK_YIELD)
+        if ac is None:
+            return None
 
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32089, 1)
-        if regs:
-            svc['/StatusCode'] = regs[0]
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
+        def r(reg):   # index into the AC block by register address
+            return reg - BLOCK_AC[0]
 
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32090, 1)
-        if regs:
-            svc['/ErrorCode'] = regs[0]
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
+        power_w = u32(ac, r(32080), signed=True)
+        values = {
+            '/StatusCode':    ac[r(32089)],
+            '/ErrorCode':     ac[r(32090)],
+            '/Ac/Power':      power_w,
+            '/Ac/L1/Power':   round(power_w / 3),
+            '/Ac/L2/Power':   round(power_w / 3),
+            '/Ac/L3/Power':   round(power_w / 3),
+            '/Ac/Frequency':  round(ac[r(32085)] / 100, 2),
+            '/Efficiency':    round(ac[r(32086)] / 100, 2),
+            '/Temperature':   round(i16(ac[r(32087)]) / 10, 1),
+            '/Ac/L1/Voltage': round(ac[r(32069)] / 10, 1),
+            '/Ac/L2/Voltage': round(ac[r(32070)] / 10, 1),
+            '/Ac/L3/Voltage': round(ac[r(32071)] / 10, 1),
+            '/Ac/L1/Current': round(u32(ac, r(32072), signed=True) / 1000, 3),
+            '/Ac/L2/Current': round(u32(ac, r(32074), signed=True) / 1000, 3),
+            '/Ac/L3/Current': round(u32(ac, r(32076), signed=True) / 1000, 3),
+            '/Dc/0/Power':    u32(ac, r(32064), signed=True),
+        }
+        if pv:
+            values['/Dc/0/Voltage'] = round(i16(pv[0]) / 10, 1)
+            values['/Dc/0/Current'] = round(i16(pv[1]) / 100, 2)
+        if yld:
+            values['/Yield/Power'] = round(u32(yld, 0) / 100, 2)
+            values['/Ac/Energy/Forward'] = round(u32(yld, 8) / 100, 2)
+        return values
 
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32080, 2)
-        if regs:
-            power_w = u32(regs, 0, signed=True)
-            svc['/Ac/Power'] = power_w
-            svc['/Ac/L1/Power'] = round(power_w / 3)
-            svc['/Ac/L2/Power'] = round(power_w / 3)
-            svc['/Ac/L3/Power'] = round(power_w / 3)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32106, 2)
-        if regs:
-            svc['/Yield/Power'] = round(u32(regs, 0) / 100, 2)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32114, 2)
-        if regs:
-            svc['/Ac/Energy/Forward'] = round(u32(regs, 0) / 100, 2)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32085, 1)
-        if regs:
-            svc['/Ac/Frequency'] = round(regs[0] / 100, 2)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32086, 1)
-        if regs:
-            svc['/Efficiency'] = round(regs[0] / 100, 2)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32087, 1)
-        if regs:
-            svc['/Temperature'] = round(i16(regs[0]) / 10, 1)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32069, 3)
-        if regs:
-            svc['/Ac/L1/Voltage'] = round(regs[0] / 10, 1)
-            svc['/Ac/L2/Voltage'] = round(regs[1] / 10, 1)
-            svc['/Ac/L3/Voltage'] = round(regs[2] / 10, 1)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32072, 2)
-        if regs:
-            svc['/Ac/L1/Current'] = round(u32(regs, 0, signed=True) / 1000, 3)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32074, 2)
-        if regs:
-            svc['/Ac/L2/Current'] = round(u32(regs, 0, signed=True) / 1000, 3)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32076, 2)
-        if regs:
-            svc['/Ac/L3/Current'] = round(u32(regs, 0, signed=True) / 1000, 3)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32064, 2)
-        if regs:
-            svc['/Dc/0/Power'] = u32(regs, 0, signed=True)
-            ok_count += 1
-        time.sleep(INTER_READ_DELAY)
-
-        total += 1
-        regs = read_block(DONGLE_IP, DONGLE_PORT, 32016, 2)
-        if regs:
-            svc['/Dc/0/Voltage'] = round(regs[0] / 10, 1)
-            svc['/Dc/0/Current'] = round(i16(regs[1]) / 100, 2)
-            ok_count += 1
-
-        svc['/Connected'] = 1 if ok_count > 0 else 0
-        return ok_count, total
+    def _apply(self, values):
+        """Runs in the GLib main loop - D-Bus objects are only touched from there."""
+        for path, value in values.items():
+            self.service[path] = value
+        return False
 
     def poll_loop(self):
         """Runs in a background thread. GLib mainloop stays free for D-Bus/signals."""
@@ -284,19 +260,34 @@ class HuaweiTcpDaemon:
         while self.running:
             start = time.time()
             try:
-                ok, total = self.poll_once()
-                elapsed = time.time() - start
-                log.info(f"Poll cycle: {ok}/{total} registers OK ({elapsed:.1f}s)")
+                if self.client is None:
+                    self._connect()
+                values = self.poll_once() if self.client is not None else None
             except Exception as e:
                 log.error(f"Poll cycle error: {e}", exc_info=True)
-                elapsed = time.time() - start
+                values = None
 
-            remaining = POLL_INTERVAL - elapsed
+            if values is not None:
+                if self.failed_polls:
+                    log.info(f"Inverter responding again after {self.failed_polls} failed cycle(s)")
+                self.failed_polls = 0
+                values['/Connected'] = 1
+                GLib.idle_add(self._apply, values)
+            else:
+                self.failed_polls += 1
+                self._disconnect()   # fresh connection (incl. settle time) next cycle
+                if self.failed_polls == MAX_FAILED_POLLS:
+                    log.warning(f"No data for {MAX_FAILED_POLLS} cycles - marking disconnected")
+                    GLib.idle_add(self._apply, dict({p: None for p in DATA_PATHS}, **{'/Connected': 0}))
+
+            remaining = POLL_INTERVAL - (time.time() - start)
             # Sleep in small steps so shutdown is responsive
             while remaining > 0 and self.running:
                 step = min(0.5, remaining)
                 time.sleep(step)
                 remaining -= step
+
+        self._disconnect()
 
     def run(self):
         log.info("=" * 60)
@@ -306,9 +297,7 @@ class HuaweiTcpDaemon:
         log.info("=" * 60)
 
         poll_thread = threading.Thread(target=self.poll_loop, daemon=True)
-        log.info(f"Starting poll thread (daemon={poll_thread.daemon})...")
         poll_thread.start()
-        log.info(f"Poll thread alive: {poll_thread.is_alive()}")
 
         self.mainloop.run()
         log.info("Daemon stopped")

@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-01
+
+### Fixed
+- **TCP daemon slow / no live values:** the SDongle needs ~1 s after connecting before it
+  answers, the daemon waited 0.1 s and opened a new connection for each of 14 registers.
+  A poll cycle took ~30 s with most registers failing. Now: one persistent connection,
+  1 s settle time, three block reads (~0.2 s), poll interval 3 s.
+- TCP daemon: stale values stayed on D-Bus forever when the dongle stopped answering; after
+  5 failed cycles values are now cleared and `/Connected` set to 0
+- TCP daemon: D-Bus values were written from the poll thread; now applied in the GLib main loop
+- TCP daemon: model and serial number are read from the inverter instead of hardcoded
+- `install.sh`: an update never restarted the running daemon (old code kept running)
+- `install.sh`: connectivity test failed on updates because the SDongle accepts only one
+  client and the old daemon was still connected; the daemon is paused for the test
+- `install.sh`: with `set -e` the connectivity error message was never shown
+- `install.sh`: RTU `rc.local` entries were only removed if the plugin was active at install
+  time, so they re-installed the RTU plugin after the next firmware update. Also removes the
+  legacy "add huawei and abb_terra imports" block and a dangling `import abb_terra`, which
+  crashed `dbus-modbus-client`
+- `install.sh`: creates `/data/rc.local` with a shebang if missing
+
 ## [2.1.0] - 2026-12-01
 
 ### Changed
