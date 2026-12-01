@@ -19,16 +19,18 @@ SDongle behaviour (measured on SDongle-A, SUN2000-8KTL-M1):
     contiguous register blocks per cycle (~0.2s total).
   - Only one Modbus TCP client at a time is accepted - stop this daemon
     before testing the dongle with another tool.
-  - Writes are only accepted with Modbus TCP set to "Enable (Unrestricted)"
-    in the dongle settings; "Enable (Restricted)" answers every write with
-    IllegalFunction.
+  - Writes to 40125 (power derating) are answered with IllegalFunction,
+    even with Modbus TCP set to "Enable (Unrestricted)", while e.g. 47418 is
+    accepted. The dongle does not support Huawei's login function code 0x41
+    either (also IllegalFunction), so there is no way to unlock it from here.
+    Via RTU the inverter accepts 40125 directly.
 
 Feed-in limiting (ESS / DESS):
   Victron's hub4control limits PV inverters that expose /Ac/MaxPower and a
   writable /Ac/PowerLimit. The daemon passes that limit on to the inverter
   (register 40125, active power percentage derating, 0.1 % of Pmax - the
   fixed-watt register 40126 is read-only on the SUN2000-8KTL-M1, and the
-  SDongle in "Restricted" mode rejects writes to 40125). Both paths stay
+  SDongle-A rejects writes to 40125, see above). Both paths stay
   invalid - so hub4control never relies on them - until a probe write
   confirms that the inverter accepts writes. Writes happen at most once per
   poll cycle and only when the limit differs by >= LIMIT_DEADBAND_W from
@@ -261,8 +263,8 @@ class HuaweiTcpDaemon:
             if supported:
                 log.info(f"Feed-in limiting available (Pmax {self.pmax} W)")
             else:
-                log.warning("Feed-in limiting unavailable: inverter rejects writes - set Modbus TCP "
-                            "to 'Enable (Unrestricted)' in the SDongle settings")
+                log.warning("Feed-in limiting unavailable: writes to register 40125 are rejected "
+                            "via the SDongle - use RTU for feed-in limiting")
         self.limit_supported = supported
         if supported:
             GLib.idle_add(self._apply, {'/Ac/MaxPower': self.pmax, '/Ac/PowerLimit': self.pmax})

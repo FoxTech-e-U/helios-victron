@@ -202,7 +202,7 @@ and the integration passes it on to register **`40125`** (active power percentag
 
 **Why `40125`:** tested on a SUN2000-8KTL-M1 —
 
-| Register | Meaning | Write via RTU | Write via SDongle (Restricted) |
+| Register | Meaning | Write via RTU | Write via SDongle-A (Unrestricted) |
 |---|---|---|---|
 | `40125` | active power derating, 0.1 % | ✅ | ❌ `IllegalFunction` |
 | `40126` | active power derating, W | ❌ `IllegalFunction` | ❌ |
@@ -219,8 +219,11 @@ meter** — in a Victron system the grid is measured by Victron, so they're not 
 - Falls back to 100 % when ESS stops updating the limit for 5 min, on start-up, and (TCP)
   when the daemon stops
 
-**TCP:** requires Modbus TCP set to **"Enable (Unrestricted)"** in the SDongle settings
-(SUN2000/FusionSolar app, installer login) — "Restricted" rejects writes to `40125`.
+**TCP:** the SDongle-A tested here rejects writes to `40125` with `IllegalFunction` even with
+Modbus TCP set to "Enable (Unrestricted)", and it doesn't support Huawei's installer login
+(function code `0x41`) either. The daemon detects this and doesn't offer limiting — **use RTU
+for feed-in limiting.** Other dongle models or firmware versions may behave differently; the
+probe write on connect enables limiting automatically if the dongle accepts it.
 
 **Not yet verified:** the actual power reduction with a live ESS limit and real feed-in, how
 often `hub4control` refreshes the limit (the 5-min fallback assumes it does so regularly),
